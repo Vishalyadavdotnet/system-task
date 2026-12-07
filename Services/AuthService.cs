@@ -75,7 +75,7 @@ public class AuthService : IAuthService
         await _audit.LogAsync(member.OrgId, member.Id, "auth.login",
             targetType: "member", targetId: member.Id);
 
-        return new AuthResponse(accessToken, rawRefreshToken);
+        return new AuthResponse(accessToken, rawRefreshToken, ToMemberDto(member));
     }
 
     public async Task<AuthResponse?> RefreshAsync(string rawRefreshToken)
@@ -111,7 +111,7 @@ public class AuthService : IAuthService
 
         var newAccessToken = GenerateJwt(stored.Member);
 
-        return new AuthResponse(newAccessToken, newRawToken);
+        return new AuthResponse(newAccessToken, newRawToken, ToMemberDto(stored.Member));
     }
 
     public async Task LogoutAsync(Guid memberId)
@@ -152,6 +152,9 @@ public class AuthService : IAuthService
 
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
+
+    private static AuthMemberDto ToMemberDto(OrgMember member) =>
+        new(member.Id, member.Email, member.Name, member.Role.ToString().ToLower());
 
     private static string ComputeSha256(string input)
     {

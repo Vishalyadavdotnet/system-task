@@ -6,6 +6,7 @@ using SRAAS.Api.Data;
 using SRAAS.Api.Entities;
 using SRAAS.Api.Enums;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SRAAS.Api.Controllers;
 
@@ -15,40 +16,56 @@ public class WebhooksController : ControllerBase
 {
     private readonly SraasDbContext _db;
     private readonly ILogger<WebhooksController> _logger;
+    private readonly IConfiguration _config;
 
-    public WebhooksController(SraasDbContext db, ILogger<WebhooksController> logger)
+    public WebhooksController(SraasDbContext db, ILogger<WebhooksController> logger, IConfiguration config)
     {
         _db = db;
         _logger = logger;
+        _config = config;
     }
 
     public class SyncMessageDto
     {
+        [JsonPropertyName("chat")]
         public string Chat { get; set; } = string.Empty;
+
+        [JsonPropertyName("sender")]
         public string Sender { get; set; } = string.Empty;
+
+        [JsonPropertyName("message")]
         public string Message { get; set; } = string.Empty;
+
+        [JsonPropertyName("time")]
         public long Time { get; set; }
+
+        [JsonPropertyName("is_outgoing")]
         public bool IsOutgoing { get; set; } = false;
+
+        [JsonPropertyName("reply_to_content")]
         public string? ReplyToContent { get; set; }
     }
 
     public class SyncRequestDto
     {
+        [JsonPropertyName("org_slug")]
         public string? OrgSlug { get; set; }
+
+        [JsonPropertyName("messages")]
         public List<SyncMessageDto> Messages { get; set; } = new();
     }
 
     [HttpPost("whatsapp/sync")]
     [AllowAnonymous]
-    public async Task<IActionResult> SyncWhatsAppMessages([FromBody] SyncRequestDto request, [FromHeader(Name = "x-api-key")] string apiKey)
+    public async Task<IActionResult> SyncWhatsAppMessages([FromBody] SyncRequestDto request, [FromHeader(Name = "x-api-key")] string? apiKey)
     {
         _logger.LogInformation("==============================================");
         _logger.LogInformation("🔥 [WEBHOOK HIT] Request received at whatsapp/sync");
 
-        // Simple authentication for webhook
-        if (apiKey != "SRAAS_SECRET_WEBHOOK_KEY_123")
+        var expectedKey = _config["Webhook:ApiKey"] ?? "SRAAS_SECRET_WEBHOOK_KEY_123";
+        if (string.IsNullOrEmpty(apiKey) || apiKey != expectedKey)
         {
-            _logger.LogWarning("❌ [WEBHOOK REJECTED] Invalid API Key provided: {ApiKey}", apiKey);
+            _logger.LogWarning("❌ [WEBHOOK REJECTED] Invalid API Key provided.");
             return Unauthorized(new { message = "Invalid API Key" });
         }
 
@@ -109,7 +126,7 @@ public class WebhooksController : ControllerBase
 
             // Find channel — pick the OLDEST one if duplicates exist (fixes race condition)
             var channel = await _db.Channels
-                .Where(c => c.AppId == app.Id && c.Name.ToLower() == chatName.ToLower())
+                .Where(c => c.AppId == app.Id && c.Name != null && c.Name.ToLower() == chatName.ToLower())
                 .OrderBy(c => c.CreatedAt)
                 .FirstOrDefaultAsync();
 
@@ -132,7 +149,7 @@ public class WebhooksController : ControllerBase
 
             // Duplicate check: search across ALL channels with same chat name within 2 min window
             var allChannelIds = await _db.Channels
-                .Where(c => c.AppId == app.Id && c.Name.ToLower() == chatName.ToLower())
+                .Where(c => c.AppId == app.Id && c.Name != null && c.Name.ToLower() == chatName.ToLower())
                 .Select(c => c.Id)
                 .ToListAsync();
 

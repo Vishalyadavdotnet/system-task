@@ -8,7 +8,9 @@ public record LoginRequest(string Email, string Password, string OrgSlug);
 
 public record RefreshRequest(string RefreshToken);
 
-public record AuthResponse(string AccessToken, string RefreshToken);
+public record AuthMemberDto(Guid Id, string Email, string Name, string Role);
+
+public record AuthResponse(string AccessToken, string RefreshToken, AuthMemberDto? Member = null);
 
 // ═══════════════════════════════════════════════════
 //  INVITE DTOs

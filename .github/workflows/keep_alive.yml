@@ -1,0 +1,17 @@
+name: Keep Alive (Render + Supabase)
+
+on:
+  schedule:
+    # Runs roughly every 10-15 minutes to keep Render awake and Supabase active
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render API & DB health endpoint
+        run: |
+          STATUS=$(curl -s -o /tmp/health.json -w "%{http_code}" --max-time 60 "https://system-task-b6ra.onrender.com/health/db" || echo "000")
+          echo "HTTP Status: $STATUS"
+          cat /tmp/health.json || true
