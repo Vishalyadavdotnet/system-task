@@ -5,8 +5,10 @@ using Microsoft.Extensions.Logging;
 using SRAAS.Api.Data;
 using SRAAS.Api.Entities;
 using SRAAS.Api.Enums;
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace SRAAS.Api.Controllers;
 
@@ -14,6 +16,8 @@ namespace SRAAS.Api.Controllers;
 [Route("api/webhooks")]
 public class WebhooksController : ControllerBase
 {
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> _orgSyncLocks = new();
+    private static readonly Regex UnreadBannerRegex = new(@"^\d+\s+unread\s+messages?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private readonly SraasDbContext _db;
     private readonly ILogger<WebhooksController> _logger;
     private readonly IConfiguration _config;
@@ -91,140 +95,159 @@ public class WebhooksController : ControllerBase
             return BadRequest(new { message = "No organization found in database." });
         }
 
-        // Find or create the App
-        var app = await _db.Apps.FirstOrDefaultAsync(a => a.OrgId == org.Id && (a.Name == "WhatsApp" || a.Name == "WhatsApp Interceptor"));
-        if (app == null)
-        {
-            app = new App
-            {
-                OrgId = org.Id,
-                Name = "WhatsApp",
-                AppType = AppTypeEnum.Chat
-            };
-            _db.Apps.Add(app);
-            await _db.SaveChangesAsync();
-            _logger.LogInformation("🆕 Created new App: WhatsApp");
-        }
-        else if (app.Name == "WhatsApp Interceptor")
-        {
-            app.Name = "WhatsApp";
-            await _db.SaveChangesAsync();
-        }
-
+        // Find or create the App + process messages under per-org lock to prevent race-condition duplicates
+        var orgLock = _orgSyncLocks.GetOrAdd(org.Id, _ => new SemaphoreSlim(1, 1));
+        await orgLock.WaitAsync();
         int addedCount = 0;
 
-        foreach (var msg in request.Messages)
+        try
         {
-            // Normalize chat name to prevent duplicate channels
-            var chatName = (msg.Chat ?? "Unknown").Trim();
-            var senderName = (msg.Sender ?? "Unknown").Trim();
-            var messageContent = (msg.Message ?? "").Trim();
-
-            if (string.IsNullOrEmpty(messageContent)) continue;
-
-            _logger.LogInformation("📩 Processing message for Chat: '{Chat}', Sender: '{Sender}'", chatName, senderName);
-
-            // Find channel — pick the OLDEST one if duplicates exist (fixes race condition)
-            var channel = await _db.Channels
-                .Where(c => c.AppId == app.Id && c.Name != null && c.Name.ToLower() == chatName.ToLower())
-                .OrderBy(c => c.CreatedAt)
-                .FirstOrDefaultAsync();
-
-            if (channel == null)
+            var app = await _db.Apps.FirstOrDefaultAsync(a => a.OrgId == org.Id && (a.Name == "WhatsApp" || a.Name == "WhatsApp Interceptor"));
+            if (app == null)
             {
-                channel = new Channel
+                app = new App
                 {
-                    AppId = app.Id,
                     OrgId = org.Id,
-                    Name = chatName,
-                    ChannelType = ChannelTypeEnum.General
+                    Name = "WhatsApp",
+                    AppType = AppTypeEnum.Chat
                 };
-                _db.Channels.Add(channel);
+                _db.Apps.Add(app);
                 await _db.SaveChangesAsync();
-                _logger.LogInformation("🆕 Created new Channel: '{Chat}'", chatName);
+                _logger.LogInformation("🆕 Created new App: WhatsApp");
+            }
+            else if (app.Name == "WhatsApp Interceptor")
+            {
+                app.Name = "WhatsApp";
+                await _db.SaveChangesAsync();
             }
 
-            // Create timestamp
-            var msgTime = DateTimeOffset.FromUnixTimeMilliseconds(msg.Time).UtcDateTime;
+            var seenInBatch = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            // Duplicate check: search across ALL channels with same chat name within 2 min window
-            var allChannelIds = await _db.Channels
-                .Where(c => c.AppId == app.Id && c.Name != null && c.Name.ToLower() == chatName.ToLower())
-                .Select(c => c.Id)
-                .ToListAsync();
-
-            var timeMin = msgTime.AddMinutes(-2);
-            var timeMax = msgTime.AddMinutes(2);
-            var exists = await _db.Messages.AnyAsync(m => 
-                allChannelIds.Contains(m.ChannelId) && 
-                m.Content == messageContent && 
-                m.CreatedAt >= timeMin && 
-                m.CreatedAt <= timeMax);
-
-            if (!exists)
+            foreach (var msg in request.Messages)
             {
-                // Resolve sender_id using is_outgoing flag (most reliable)
-                Guid? resolvedSenderId = null;
-                
-                if (msg.IsOutgoing || senderName.ToLower() == "you" || senderName.ToLower() == "me")
+                // Normalize chat name to prevent duplicate channels
+                var chatName = (msg.Chat ?? "Unknown").Trim();
+                var senderName = (msg.Sender ?? "Unknown").Trim();
+                var messageContent = (msg.Message ?? "").Trim();
+
+                if (string.IsNullOrEmpty(messageContent) || UnreadBannerRegex.IsMatch(messageContent)) continue;
+
+                var batchKey = $"{chatName}||{messageContent}";
+                if (!seenInBatch.Add(batchKey))
                 {
-                    // Outgoing = phone owner (admin)
-                    var owner = await _db.OrgMembers
-                        .Where(m => m.OrgId == org.Id && m.Role == MemberRoleEnum.Admin)
-                        .FirstOrDefaultAsync();
-                    resolvedSenderId = owner?.Id;
+                    _logger.LogInformation("⏭️ Skipped duplicate within batch.");
+                    continue;
+                }
+
+                _logger.LogInformation("📩 Processing message for Chat: '{Chat}', Sender: '{Sender}'", chatName, senderName);
+
+                // Find channel — pick the OLDEST one if duplicates exist (fixes race condition)
+                var channel = await _db.Channels
+                    .Where(c => c.AppId == app.Id && c.Name != null && c.Name.ToLower() == chatName.ToLower())
+                    .OrderBy(c => c.CreatedAt)
+                    .FirstOrDefaultAsync();
+
+                if (channel == null)
+                {
+                    channel = new Channel
+                    {
+                        AppId = app.Id,
+                        OrgId = org.Id,
+                        Name = chatName,
+                        ChannelType = ChannelTypeEnum.General
+                    };
+                    _db.Channels.Add(channel);
+                    await _db.SaveChangesAsync();
+                    _logger.LogInformation("🆕 Created new Channel: '{Chat}'", chatName);
+                }
+
+                // Create timestamp
+                var msgTime = DateTimeOffset.FromUnixTimeMilliseconds(msg.Time).UtcDateTime;
+
+                // Duplicate check: search across ALL channels with same chat name within 2 min window
+                var allChannelIds = await _db.Channels
+                    .Where(c => c.AppId == app.Id && c.Name != null && c.Name.ToLower() == chatName.ToLower())
+                    .Select(c => c.Id)
+                    .ToListAsync();
+
+                var timeMin = msgTime.AddMinutes(-2);
+                var timeMax = msgTime.AddMinutes(2);
+                var exists = await _db.Messages.AnyAsync(m =>
+                    allChannelIds.Contains(m.ChannelId) &&
+                    m.Content == messageContent &&
+                    m.CreatedAt >= timeMin &&
+                    m.CreatedAt <= timeMax);
+
+                if (!exists)
+                {
+                    // Resolve sender_id using is_outgoing flag (most reliable)
+                    Guid? resolvedSenderId = null;
+
+                    if (msg.IsOutgoing || senderName.ToLower() == "you" || senderName.ToLower() == "me")
+                    {
+                        // Outgoing = phone owner (admin)
+                        var owner = await _db.OrgMembers
+                            .Where(m => m.OrgId == org.Id && m.Role == MemberRoleEnum.Admin)
+                            .FirstOrDefaultAsync();
+                        resolvedSenderId = owner?.Id;
+                    }
+                    else
+                    {
+                        // Try keyword match for incoming messages
+                        string sName = senderName.ToLower();
+                        var member = _db.OrgMembers
+                            .Where(m => m.OrgId == org.Id)
+                            .AsEnumerable()
+                            .FirstOrDefault(m =>
+                                m.Name.ToLower() == sName ||
+                                sName.Contains(m.Name.ToLower()) ||
+                                m.Name.ToLower().Split(' ')[0] == sName.Split(' ')[0]);
+                        resolvedSenderId = member?.Id;
+                    }
+
+                    // Resolve reply_to_id from content match
+                    Guid? replyToId = null;
+                    if (!string.IsNullOrEmpty(msg.ReplyToContent))
+                    {
+                        var replyTarget = await _db.Messages
+                            .Where(m => m.ChannelId == channel.Id && m.Content == msg.ReplyToContent.Trim())
+                            .OrderByDescending(m => m.CreatedAt)
+                            .FirstOrDefaultAsync();
+                        replyToId = replyTarget?.Id;
+                    }
+
+                    var metadataJson = JsonSerializer.Serialize(new
+                    {
+                        sender_name = senderName,
+                        is_outgoing = msg.IsOutgoing
+                    });
+                    var message = new Message
+                    {
+                        ChannelId = channel.Id,
+                        OrgId = org.Id,
+                        SenderId = resolvedSenderId,
+                        ReplyToId = replyToId,
+                        Content = messageContent,
+                        CreatedAt = msgTime,
+                        UpdatedAt = msgTime,
+                        Metadata = JsonDocument.Parse(metadataJson)
+                    };
+                    _db.Messages.Add(message);
+                    addedCount++;
+                    _logger.LogInformation("💾 Saved: '{Msg}' | Outgoing: {Out} | SenderId: {Id} | ReplyTo: {Reply}", messageContent, msg.IsOutgoing, resolvedSenderId, replyToId);
                 }
                 else
                 {
-                    // Try keyword match for incoming messages
-                    string sName = senderName.ToLower();
-                    var member = _db.OrgMembers
-                        .Where(m => m.OrgId == org.Id)
-                        .AsEnumerable()
-                        .FirstOrDefault(m => 
-                            m.Name.ToLower() == sName || 
-                            sName.Contains(m.Name.ToLower()) ||
-                            m.Name.ToLower().Split(' ')[0] == sName.Split(' ')[0]);
-                    resolvedSenderId = member?.Id;
+                    _logger.LogInformation("⏭️ Skipped duplicate message.");
                 }
-
-                // Resolve reply_to_id from content match
-                Guid? replyToId = null;
-                if (!string.IsNullOrEmpty(msg.ReplyToContent))
-                {
-                    var replyTarget = await _db.Messages
-                        .Where(m => m.ChannelId == channel.Id && m.Content == msg.ReplyToContent.Trim())
-                        .OrderByDescending(m => m.CreatedAt)
-                        .FirstOrDefaultAsync();
-                    replyToId = replyTarget?.Id;
-                }
-
-                var metadataJson = JsonSerializer.Serialize(new { 
-                    sender_name = senderName,
-                    is_outgoing = msg.IsOutgoing
-                });
-                var message = new Message
-                {
-                    ChannelId = channel.Id,
-                    OrgId = org.Id,
-                    SenderId = resolvedSenderId,
-                    ReplyToId = replyToId,
-                    Content = messageContent,
-                    CreatedAt = msgTime,
-                    UpdatedAt = msgTime,
-                    Metadata = JsonDocument.Parse(metadataJson)
-                };
-                _db.Messages.Add(message);
-                addedCount++;
-                _logger.LogInformation("💾 Saved: '{Msg}' | Outgoing: {Out} | SenderId: {Id} | ReplyTo: {Reply}", messageContent, msg.IsOutgoing, resolvedSenderId, replyToId);
             }
-            else
-            {
-                _logger.LogInformation("⏭️ Skipped duplicate message.");
-            }
+
+            await _db.SaveChangesAsync();
         }
-
-        await _db.SaveChangesAsync();
+        finally
+        {
+            orgLock.Release();
+        }
 
         _logger.LogInformation("🚀 [WEBHOOK COMPLETE] Successfully saved {Count} new messages.", addedCount);
         _logger.LogInformation("==============================================");
