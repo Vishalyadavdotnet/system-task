@@ -178,8 +178,8 @@ public class WebhooksController : ControllerBase
                 var exists = await _db.Messages.AnyAsync(m =>
                     allChannelIds.Contains(m.ChannelId) &&
                     m.Content == messageContent &&
-                    m.CreatedAt >= timeMin &&
-                    m.CreatedAt <= timeMax);
+                    ((m.CreatedAt >= timeMin && m.CreatedAt <= timeMax) ||
+                     (m.CreatedAt.Hour == msgTime.Hour && m.CreatedAt.Minute == msgTime.Minute)));
 
                 if (!exists)
                 {
