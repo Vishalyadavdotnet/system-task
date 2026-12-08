@@ -19,7 +19,7 @@ public class WebhooksController : ControllerBase
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> _orgSyncLocks = new();
     private static readonly Regex UnreadBannerRegex = new(@"^\d+\s+unread\s+messages?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex NoiseFragmentRegex = new(
-        @"^(\d+\s+unread\s+messages?|\d+\s+pages?|PDF|\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)|\d+\s*(?:sec|secs|min|mins|hr|hrs)|last\s+seen\s+.+|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|yesterday|status|you|•|video\s+call|voice\s+call|missed\s+(?:voice|video)\s+call)$",
+        @"^(\d+\s+unread\s+messages?|\d+\s+pages?|PDF|\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)|\d+\s*(?:sec|secs|min|mins|hr|hrs)|last\s+seen\s+.+|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|yesterday|status|you|•)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private readonly SraasDbContext _db;
     private readonly ILogger<WebhooksController> _logger;
