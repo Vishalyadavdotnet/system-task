@@ -46,14 +46,45 @@ public class AppsController : ControllerBase
     {
         var orgId = GetCurrentOrgId();
 
-        var channels = await _db.Channels
+        var rawChannels = await _db.Channels
             .Where(c => c.AppId == id && c.OrgId == orgId)
-            .OrderBy(c => c.Name)
-            .Select(c => new ChannelResponse(
-                c.Id, c.Name,
-                c.ChannelType.ToString().ToLower(),
-                c.IsPrivate, c.CreatedAt))
+            .Select(c => new
+            {
+                c.Id,
+                c.Name,
+                ChannelType = c.ChannelType.ToString().ToLower(),
+                c.IsPrivate,
+                c.CreatedAt,
+                LastMsg = _db.Messages
+                    .Where(m => m.ChannelId == c.Id && !m.IsDeleted)
+                    .OrderByDescending(m => m.CreatedAt)
+                    .Select(m => new { m.Content, m.CreatedAt, m.Metadata })
+                    .FirstOrDefault()
+            })
             .ToListAsync();
+
+        var channels = rawChannels
+            .OrderByDescending(c => c.LastMsg?.CreatedAt ?? c.CreatedAt)
+            .Select(c =>
+            {
+                bool isOut = false;
+                if (c.LastMsg?.Metadata != null &&
+                    c.LastMsg.Metadata.RootElement.TryGetProperty("is_outgoing", out var outProp) &&
+                    outProp.ValueKind == System.Text.Json.JsonValueKind.True)
+                {
+                    isOut = true;
+                }
+                return new ChannelResponse(
+                    c.Id,
+                    c.Name,
+                    c.ChannelType,
+                    c.IsPrivate,
+                    c.CreatedAt,
+                    c.LastMsg?.Content,
+                    c.LastMsg?.CreatedAt ?? c.CreatedAt,
+                    isOut);
+            })
+            .ToList();
 
         return Ok(channels);
     }

@@ -92,7 +92,10 @@ public record ChannelResponse(
     string? Name,
     string ChannelType,
     bool IsPrivate,
-    DateTime CreatedAt
+    DateTime CreatedAt,
+    string? LastMessage = null,
+    DateTime? LastMessageAt = null,
+    bool LastMessageIsOutgoing = false
 );
 
 // ═══════════════════════════════════════════════════
