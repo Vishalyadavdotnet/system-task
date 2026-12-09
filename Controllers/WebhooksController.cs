@@ -51,6 +51,9 @@ public class WebhooksController : ControllerBase
 
         [JsonPropertyName("reply_to_content")]
         public string? ReplyToContent { get; set; }
+
+        [JsonPropertyName("platform")]
+        public string? Platform { get; set; }
     }
 
     public class SyncRequestDto
@@ -58,11 +61,27 @@ public class WebhooksController : ControllerBase
         [JsonPropertyName("org_slug")]
         public string? OrgSlug { get; set; }
 
+        [JsonPropertyName("platform")]
+        public string? Platform { get; set; }
+
         [JsonPropertyName("messages")]
         public List<SyncMessageDto> Messages { get; set; } = new();
     }
 
+    private static string ResolvePlatformAppName(string? rawPlatform)
+    {
+        var p = (rawPlatform ?? "").Trim().ToLowerInvariant();
+        return p switch
+        {
+            "instagram" or "ig" => "Instagram",
+            "snapchat" or "snap" => "Snapchat",
+            "facebook" or "messenger" or "fb" => "Facebook",
+            _ => "WhatsApp",
+        };
+    }
+
     [HttpPost("whatsapp/sync")]
+    [HttpPost("sync")]
     [AllowAnonymous]
     public async Task<IActionResult> SyncWhatsAppMessages([FromBody] SyncRequestDto request, [FromHeader(Name = "x-api-key")] string? apiKey)
     {
@@ -105,29 +124,43 @@ public class WebhooksController : ControllerBase
 
         try
         {
-            var app = await _db.Apps.FirstOrDefaultAsync(a => a.OrgId == org.Id && (a.Name == "WhatsApp" || a.Name == "WhatsApp Interceptor"));
-            if (app == null)
-            {
-                app = new App
-                {
-                    OrgId = org.Id,
-                    Name = "WhatsApp",
-                    AppType = AppTypeEnum.Chat
-                };
-                _db.Apps.Add(app);
-                await _db.SaveChangesAsync();
-                _logger.LogInformation("🆕 Created new App: WhatsApp");
-            }
-            else if (app.Name == "WhatsApp Interceptor")
-            {
-                app.Name = "WhatsApp";
-                await _db.SaveChangesAsync();
-            }
-
+            var appCache = new Dictionary<string, App>(StringComparer.OrdinalIgnoreCase);
             var seenInBatch = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var msg in request.Messages)
             {
+                var appName = ResolvePlatformAppName(msg.Platform ?? request.Platform);
+                if (!appCache.TryGetValue(appName, out var app))
+                {
+                    if (appName == "WhatsApp")
+                    {
+                        app = await _db.Apps.FirstOrDefaultAsync(a => a.OrgId == org.Id && (a.Name == "WhatsApp" || a.Name == "WhatsApp Interceptor"));
+                        if (app != null && app.Name == "WhatsApp Interceptor")
+                        {
+                            app.Name = "WhatsApp";
+                            await _db.SaveChangesAsync();
+                        }
+                    }
+                    else
+                    {
+                        app = await _db.Apps.FirstOrDefaultAsync(a => a.OrgId == org.Id && a.Name.ToLower() == appName.ToLower());
+                    }
+
+                    if (app == null)
+                    {
+                        app = new App
+                        {
+                            OrgId = org.Id,
+                            Name = appName,
+                            AppType = AppTypeEnum.Chat
+                        };
+                        _db.Apps.Add(app);
+                        await _db.SaveChangesAsync();
+                        _logger.LogInformation("🆕 Created new App: {AppName}", appName);
+                    }
+                    appCache[appName] = app;
+                }
+
                 // Normalize chat name to prevent duplicate channels
                 var chatName = (msg.Chat ?? "Unknown").Trim();
                 var senderName = (msg.Sender ?? "Unknown").Trim();
@@ -135,7 +168,7 @@ public class WebhooksController : ControllerBase
 
                 if (string.IsNullOrEmpty(messageContent) || UnreadBannerRegex.IsMatch(messageContent) || NoiseFragmentRegex.IsMatch(messageContent)) continue;
 
-                var batchKey = $"{chatName}||{messageContent}";
+                var batchKey = $"{appName}||{chatName}||{messageContent}";
                 if (!seenInBatch.Add(batchKey))
                 {
                     _logger.LogInformation("⏭️ Skipped duplicate within batch.");
