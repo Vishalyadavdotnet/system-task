@@ -15,6 +15,8 @@ public class FilesController : ControllerBase
 {
     private readonly SraasDbContext _db;
     private readonly IAuditService _audit;
+    private readonly ISupabaseStorageService _storage;
+    private readonly ILogger<FilesController> _logger;
 
     // Allowed MIME types — validated server-side via magic bytes
     private static readonly HashSet<string> AllowedMimeTypes = new()
@@ -26,10 +28,16 @@ public class FilesController : ControllerBase
 
     private const int MaxFileSizeKb = 10 * 1024; // 10 MB
 
-    public FilesController(SraasDbContext db, IAuditService audit)
+    public FilesController(
+        SraasDbContext db,
+        IAuditService audit,
+        ISupabaseStorageService storage,
+        ILogger<FilesController> logger)
     {
         _db = db;
         _audit = audit;
+        _storage = storage;
+        _logger = logger;
     }
 
     /// <summary>
@@ -46,16 +54,23 @@ public class FilesController : ControllerBase
 
         // Read magic bytes for real MIME type detection
         using var stream = file.OpenReadStream();
-        var buffer = new byte[8];
-        await stream.ReadExactlyAsync(buffer, 0, Math.Min(8, (int)file.Length));
-        var detectedMime = DetectMimeFromBytes(buffer);
+        var buffer = new byte[12];
+        var readLen = await stream.ReadAsync(buffer, 0, Math.Min(12, (int)file.Length));
+        var detectedMime = DetectMimeFromBytes(buffer.AsSpan(0, readLen).ToArray());
 
         if (!AllowedMimeTypes.Contains(detectedMime))
             return BadRequest(new { message = $"File type '{detectedMime}' not allowed." });
 
-        // In production: upload to S3 here and get the storage key
-        // For now, generate a placeholder storage key
-        var storageKey = $"{orgId}/attachments/{Guid.NewGuid()}";
+        stream.Position = 0;
+        var ext = GetExtensionForMime(detectedMime, file.FileName);
+        var storageKey = $"{orgId}/attachments/{Guid.NewGuid()}{ext}";
+
+        var (uploaded, uploadError) = await _storage.UploadAsync(storageKey, stream, detectedMime);
+        if (!uploaded)
+        {
+            _logger.LogWarning("Attachment upload skipped/failed for org {OrgId}: {Error}", orgId, uploadError);
+            return StatusCode(StatusCodes.Status507InsufficientStorage, new { message = "Storage upload failed.", detail = uploadError });
+        }
 
         var attachment = new MessageAttachment
         {
@@ -63,7 +78,7 @@ public class FilesController : ControllerBase
             OrgId = orgId,
             FileName = file.FileName,
             FileType = detectedMime,
-            FileSizeKb = (int)(file.Length / 1024),
+            FileSizeKb = Math.Max(1, (int)(file.Length / 1024)),
             StorageKey = storageKey
         };
 
@@ -91,9 +106,9 @@ public class FilesController : ControllerBase
 
         if (attachment == null) return NotFound();
 
-        // In production: generate a real S3 pre-signed URL here
-        // var signedUrl = await _s3Service.GetSignedUrlAsync(attachment.StorageKey, 15);
-        var signedUrl = $"https://s3.amazonaws.com/sraas-bucket/{attachment.StorageKey}?signed=placeholder&expires=15m";
+        var signedUrl = await _storage.CreateSignedUrlAsync(attachment.StorageKey, 900);
+        if (string.IsNullOrWhiteSpace(signedUrl))
+            return StatusCode(StatusCodes.Status502BadGateway, new { message = "Could not generate signed URL." });
 
         return Ok(new { url = signedUrl, expiresInMinutes = 15 });
     }
@@ -128,6 +143,21 @@ public class FilesController : ControllerBase
             return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
         return "application/octet-stream";
+    }
+
+    private static string GetExtensionForMime(string mime, string originalFileName)
+    {
+        var ext = Path.GetExtension(originalFileName);
+        if (!string.IsNullOrWhiteSpace(ext) && ext.Length <= 8) return ext.ToLowerInvariant();
+        return mime switch
+        {
+            "image/jpeg" => ".jpg",
+            "image/png" => ".png",
+            "image/gif" => ".gif",
+            "image/webp" => ".webp",
+            "application/pdf" => ".pdf",
+            _ => ".bin"
+        };
     }
 
     private Guid GetCurrentOrgId() => Guid.Parse(User.FindFirst("org_id")?.Value!);

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using SRAAS.Api.Data;
 using SRAAS.Api.Entities;
 using SRAAS.Api.Enums;
+using SRAAS.Api.Services;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -24,12 +25,23 @@ public class WebhooksController : ControllerBase
     private readonly SraasDbContext _db;
     private readonly ILogger<WebhooksController> _logger;
     private readonly IConfiguration _config;
+    private readonly ISupabaseStorageService _storage;
 
-    public WebhooksController(SraasDbContext db, ILogger<WebhooksController> logger, IConfiguration config)
+    private static readonly HashSet<string> AllowedMediaMimes = new()
+    {
+        "image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"
+    };
+
+    public WebhooksController(
+        SraasDbContext db,
+        ILogger<WebhooksController> logger,
+        IConfiguration config,
+        ISupabaseStorageService storage)
     {
         _db = db;
         _logger = logger;
         _config = config;
+        _storage = storage;
     }
 
     public class SyncMessageDto
@@ -289,5 +301,161 @@ public class WebhooksController : ControllerBase
         _logger.LogInformation("==============================================");
 
         return Ok(new { message = $"Synced {addedCount} new messages successfully." });
+    }
+
+    [HttpPost("whatsapp/media")]
+    [AllowAnonymous]
+    [RequestSizeLimit(10 * 1024 * 1024)]
+    public async Task<IActionResult> UploadWhatsAppMedia(
+        [FromForm] IFormFile file,
+        [FromForm] string? orgSlug,
+        [FromForm] string? chatName,
+        [FromForm] string? senderName,
+        [FromForm] string? caption,
+        [FromForm] bool isOutgoing = false,
+        [FromForm] long timestampMs = 0,
+        [FromHeader(Name = "x-api-key")] string? apiKey = null)
+    {
+        var expectedKey = _config["Webhook:ApiKey"] ?? "SRAAS_SECRET_WEBHOOK_KEY_123";
+        if (string.IsNullOrEmpty(apiKey) || apiKey != expectedKey)
+            return Unauthorized(new { message = "Invalid API Key" });
+
+        if (file == null || file.Length == 0)
+            return BadRequest(new { message = "Empty file." });
+
+        if (file.Length > 10 * 1024 * 1024)
+            return BadRequest(new { message = "File too large (max 10 MB)." });
+
+        using var stream = file.OpenReadStream();
+        var magic = new byte[12];
+        var readLen = await stream.ReadAsync(magic, 0, Math.Min(12, (int)file.Length));
+        var mime = DetectMediaMime(magic.AsSpan(0, readLen).ToArray());
+        if (!AllowedMediaMimes.Contains(mime))
+            return BadRequest(new { message = $"Unsupported media type '{mime}'." });
+
+        var slug = string.IsNullOrWhiteSpace(orgSlug) ? "new-startup" : orgSlug.Trim();
+        var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == slug)
+                  ?? await _db.Organizations.FirstOrDefaultAsync();
+        if (org == null)
+            return BadRequest(new { message = "No organization found." });
+
+        var normalizedChat = string.IsNullOrWhiteSpace(chatName) ? "Unknown" : chatName.Trim();
+        var normalizedSender = string.IsNullOrWhiteSpace(senderName)
+            ? (isOutgoing ? "You" : normalizedChat)
+            : senderName.Trim();
+        var fileSizeKb = Math.Max(1, (int)(file.Length / 1024));
+        var safeFileName = Path.GetFileName(file.FileName);
+        if (string.IsNullOrWhiteSpace(safeFileName))
+            safeFileName = $"wa_image_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.jpg";
+
+        var orgLock = _orgSyncLocks.GetOrAdd(org.Id, _ => new SemaphoreSlim(1, 1));
+        await orgLock.WaitAsync();
+        try
+        {
+            var app = await _db.Apps.FirstOrDefaultAsync(a => a.OrgId == org.Id && (a.Name == "WhatsApp" || a.Name == "WhatsApp Interceptor"));
+            if (app == null)
+            {
+                app = new App { OrgId = org.Id, Name = "WhatsApp", AppType = AppTypeEnum.Chat };
+                _db.Apps.Add(app);
+                await _db.SaveChangesAsync();
+            }
+
+            var channel = await _db.Channels
+                .Where(c => c.AppId == app.Id && c.Name != null && c.Name.ToLower() == normalizedChat.ToLower())
+                .OrderBy(c => c.CreatedAt)
+                .FirstOrDefaultAsync();
+
+            if (channel == null)
+            {
+                channel = new Channel
+                {
+                    AppId = app.Id,
+                    OrgId = org.Id,
+                    Name = normalizedChat,
+                    ChannelType = ChannelTypeEnum.General
+                };
+                _db.Channels.Add(channel);
+                await _db.SaveChangesAsync();
+            }
+
+            // Dedup: skip if same filename + size already uploaded in this channel
+            var alreadyExists = await _db.MessageAttachments
+                .AnyAsync(a => a.OrgId == org.Id
+                    && a.FileName == safeFileName
+                    && a.FileSizeKb == fileSizeKb
+                    && a.Message.ChannelId == channel.Id);
+
+            if (alreadyExists)
+                return Ok(new { status = "duplicate_skipped" });
+
+            var ext = Path.GetExtension(safeFileName);
+            if (string.IsNullOrWhiteSpace(ext)) ext = mime == "application/pdf" ? ".pdf" : ".jpg";
+            var storageKey = $"{org.Id}/whatsapp/{channel.Id}/{Guid.NewGuid()}{ext.ToLowerInvariant()}";
+
+            stream.Position = 0;
+            var (uploaded, uploadError) = await _storage.UploadAsync(storageKey, stream, mime);
+            if (!uploaded)
+            {
+                _logger.LogWarning("WhatsApp media upload failed/full for {Chat}: {Error}", normalizedChat, uploadError);
+                return StatusCode(StatusCodes.Status507InsufficientStorage, new { status = "storage_unavailable", error = uploadError });
+            }
+
+            var msgTime = timestampMs > 0
+                ? DateTimeOffset.FromUnixTimeMilliseconds(timestampMs).UtcDateTime
+                : DateTime.UtcNow;
+
+            var metadataJson = JsonSerializer.Serialize(new
+            {
+                sender_name = normalizedSender,
+                is_outgoing = isOutgoing
+            });
+
+            var defaultContent = mime == "application/pdf" ? $"📄 {safeFileName}" : "[IMAGE]";
+            var message = new Message
+            {
+                ChannelId = channel.Id,
+                OrgId = org.Id,
+                Content = string.IsNullOrWhiteSpace(caption) ? defaultContent : caption.Trim(),
+                ContentType = mime == "application/pdf" ? ContentTypeEnum.File : ContentTypeEnum.Image,
+                CreatedAt = msgTime,
+                UpdatedAt = msgTime,
+                Metadata = JsonDocument.Parse(metadataJson)
+            };
+            _db.Messages.Add(message);
+            await _db.SaveChangesAsync();
+
+            var attachment = new MessageAttachment
+            {
+                MessageId = message.Id,
+                OrgId = org.Id,
+                FileName = safeFileName,
+                FileType = mime,
+                FileSizeKb = fileSizeKb,
+                StorageKey = storageKey
+            };
+            _db.MessageAttachments.Add(attachment);
+            await _db.SaveChangesAsync();
+
+            return Ok(new { status = "uploaded", messageId = message.Id, attachmentId = attachment.Id });
+        }
+        finally
+        {
+            orgLock.Release();
+        }
+    }
+
+    private static string DetectMediaMime(byte[] bytes)
+    {
+        if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            return "image/jpeg";
+        if (bytes.Length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47)
+            return "image/png";
+        if (bytes.Length >= 3 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46)
+            return "image/gif";
+        if (bytes.Length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46)
+            return "image/webp";
+        if (bytes.Length >= 4 && bytes[0] == 0x25 && bytes[1] == 0x50 && bytes[2] == 0x44 && bytes[3] == 0x46)
+            return "application/pdf";
+        return "application/octet-stream";
     }
 }

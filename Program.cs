@@ -72,6 +72,8 @@ builder.Services.AddSingleton<IRateLimitConfiguration, RateLimitConfiguration>()
 // ═══════════════════════════════════════════════════
 //  SERVICES
 // ═══════════════════════════════════════════════════
+builder.Services.AddHttpClient("SupabaseStorage");
+builder.Services.AddScoped<ISupabaseStorageService, SupabaseStorageService>();
 builder.Services.AddScoped<IPasswordService, PasswordService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
