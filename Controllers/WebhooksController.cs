@@ -316,6 +316,9 @@ public class WebhooksController : ControllerBase
         [FromForm] long timestampMs = 0,
         [FromHeader(Name = "x-api-key")] string? apiKey = null)
     {
+        _logger.LogInformation("📸 [MEDIA WEBHOOK HIT] File: '{File}' ({Len} bytes) | Chat: '{Chat}' | Outgoing: {Out}",
+            file?.FileName, file?.Length ?? 0, chatName, isOutgoing);
+
         var expectedKey = _config["Webhook:ApiKey"] ?? "SRAAS_SECRET_WEBHOOK_KEY_123";
         if (string.IsNullOrEmpty(apiKey) || apiKey != expectedKey)
             return Unauthorized(new { message = "Invalid API Key" });
@@ -386,7 +389,10 @@ public class WebhooksController : ControllerBase
                     && a.Message.ChannelId == channel.Id);
 
             if (alreadyExists)
+            {
+                _logger.LogInformation("⏭️ [MEDIA DUPLICATE] '{File}' already synced for '{Chat}'", safeFileName, normalizedChat);
                 return Ok(new { status = "duplicate_skipped" });
+            }
 
             var ext = Path.GetExtension(safeFileName);
             if (string.IsNullOrWhiteSpace(ext)) ext = mime == "application/pdf" ? ".pdf" : ".jpg";
@@ -436,6 +442,7 @@ public class WebhooksController : ControllerBase
             _db.MessageAttachments.Add(attachment);
             await _db.SaveChangesAsync();
 
+            _logger.LogInformation("✅ [MEDIA SAVED] '{File}' ({Size} KB) -> Supabase key: {Key}", safeFileName, fileSizeKb, storageKey);
             return Ok(new { status = "uploaded", messageId = message.Id, attachmentId = attachment.Id });
         }
         finally
