@@ -42,7 +42,7 @@ public class ChannelsController : ControllerBase
         };
 
         _db.Channels.Add(channel);
-        _db.ChannelMembers.Add(new ChannelMember { ChannelId = channel.Id, OrgMemberId = memberId });
+        _db.ChannelMembers.Add(new ChannelMember { Channel = channel, OrgMemberId = memberId });
         await _db.SaveChangesAsync();
 
         await _audit.LogAsync(orgId, memberId, "channel.created", "channel", channel.Id);
