@@ -108,19 +108,16 @@ public class WebhooksController : ControllerBase
     [AllowAnonymous]
     public async Task<IActionResult> SyncWhatsAppMessages([FromBody] SyncRequestDto request, [FromHeader(Name = "x-api-key")] string? apiKey)
     {
-        _logger.LogInformation("==============================================");
-        _logger.LogInformation("🔥 [WEBHOOK HIT] Request received at whatsapp/sync");
-
         if (request.Messages == null || !request.Messages.Any())
         {
-            _logger.LogInformation("⚠️ [WEBHOOK INFO] Payload received, but no messages to sync.");
+            _logger.LogDebug("Webhook sync payload contained zero messages.");
             return Ok(new { message = "No messages to sync." });
         }
 
         var (org, authError) = await ResolveAndAuthorizeOrgAsync(request.OrgSlug, apiKey);
         if (authError != null) return authError;
 
-        _logger.LogInformation("✅ [WEBHOOK ACCEPTED] Received {Count} messages. OrgSlug: {OrgSlug}", request.Messages.Count, org!.Slug);
+        _logger.LogInformation("Webhook sync accepted {Count} messages for Org {OrgId}", request.Messages.Count, org!.Id);
 
         // Find or create the App + process messages under per-org lock to prevent race-condition duplicates
         var orgLock = _orgSyncLocks.GetOrAdd(org.Id, _ => new SemaphoreSlim(1, 1));
@@ -162,7 +159,7 @@ public class WebhooksController : ControllerBase
                         };
                         _db.Apps.Add(app);
                         await _db.SaveChangesAsync();
-                        _logger.LogInformation("🆕 Created new App: {AppName}", appName);
+                        _logger.LogInformation("Created App {AppId} ({AppName}) for Org {OrgId}", app.Id, appName, org.Id);
                     }
                     appCache[appName] = app;
                 }
@@ -176,12 +173,7 @@ public class WebhooksController : ControllerBase
 
                 var batchKey = $"{appName}||{chatName}||{messageContent}";
                 if (!seenInBatch.Add(batchKey))
-                {
-                    _logger.LogInformation("⏭️ Skipped duplicate within batch.");
                     continue;
-                }
-
-                _logger.LogDebug("📩 Processing message for channel {ChannelName}", chatName);
 
                 // Find channel scoped to app + device — pick the OLDEST one if duplicates exist
                 var channel = await _db.Channels
@@ -201,7 +193,7 @@ public class WebhooksController : ControllerBase
                     };
                     _db.Channels.Add(channel);
                     await _db.SaveChangesAsync();
-                    _logger.LogInformation("🆕 Created new Channel: '{Chat}' (DeviceId: {DeviceId})", chatName, deviceId);
+                    _logger.LogInformation("Created Channel {ChannelId} for Org {OrgId} (DeviceId: {DeviceId})", channel.Id, org.Id, deviceId);
                 }
 
                 // Create timestamp
@@ -277,11 +269,6 @@ public class WebhooksController : ControllerBase
                     };
                     _db.Messages.Add(message);
                     addedCount++;
-                    _logger.LogDebug("💾 Saved message | Outgoing: {Out} | SenderId: {Id}", msg.IsOutgoing, resolvedSenderId);
-                }
-                else
-                {
-                    _logger.LogInformation("⏭️ Skipped duplicate message.");
                 }
             }
 
@@ -292,8 +279,7 @@ public class WebhooksController : ControllerBase
             orgLock.Release();
         }
 
-        _logger.LogInformation("🚀 [WEBHOOK COMPLETE] Successfully saved {Count} new messages.", addedCount);
-        _logger.LogInformation("==============================================");
+        _logger.LogInformation("Webhook sync completed for Org {OrgId}: saved {Count} new messages", org.Id, addedCount);
 
         return Ok(new { message = $"Synced {addedCount} new messages successfully." });
     }
@@ -313,8 +299,7 @@ public class WebhooksController : ControllerBase
         [FromForm] long timestampMs = 0,
         [FromHeader(Name = "x-api-key")] string? apiKey = null)
     {
-        _logger.LogDebug("📸 [MEDIA WEBHOOK HIT] ({Len} bytes) | Outgoing: {Out}",
-            file?.Length ?? 0, isOutgoing);
+        _logger.LogDebug("Webhook media upload received ({Bytes} bytes, Outgoing={Out})", file?.Length ?? 0, isOutgoing);
 
         var (org, authError) = await ResolveAndAuthorizeOrgAsync(orgSlug, apiKey);
         if (authError != null) return authError;
@@ -383,7 +368,7 @@ public class WebhooksController : ControllerBase
 
             if (alreadyExists)
             {
-                _logger.LogInformation("⏭️ [MEDIA DUPLICATE] '{File}' already synced for '{Chat}'", safeFileName, normalizedChat);
+                _logger.LogInformation("Webhook media duplicate skipped for Channel {ChannelId}", channel.Id);
                 return Ok(new { status = "duplicate_skipped" });
             }
 
@@ -397,7 +382,7 @@ public class WebhooksController : ControllerBase
             var (uploaded, uploadError) = await _storage.UploadAsync(storageKey, stream, mime);
             if (!uploaded)
             {
-                _logger.LogWarning("WhatsApp media upload failed/full for {Chat}: {Error}", normalizedChat, uploadError);
+                _logger.LogWarning("Webhook media upload failed for Channel {ChannelId}: {Error}", channel.Id, uploadError);
                 return StatusCode(StatusCodes.Status507InsufficientStorage, new { status = "storage_unavailable", error = uploadError });
             }
 
@@ -437,7 +422,7 @@ public class WebhooksController : ControllerBase
             _db.MessageAttachments.Add(attachment);
             await _db.SaveChangesAsync();
 
-            _logger.LogInformation("✅ [MEDIA SAVED] '{File}' ({Size} KB) -> Supabase key: {Key}", safeFileName, fileSizeKb, storageKey);
+            _logger.LogInformation("Webhook media saved ({Size} KB) for Channel {ChannelId} -> {StorageKey}", fileSizeKb, channel.Id, storageKey);
             return Ok(new { status = "uploaded", messageId = message.Id, attachmentId = attachment.Id });
         }
         finally
@@ -450,7 +435,7 @@ public class WebhooksController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            _logger.LogWarning("❌ [WEBHOOK REJECTED] Missing API Key.");
+            _logger.LogWarning("Webhook rejected: missing API key.");
             return (null, Unauthorized(new { message = "API Key is required." }));
         }
 
@@ -461,13 +446,13 @@ public class WebhooksController : ControllerBase
         var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == slug);
         if (org == null)
         {
-            _logger.LogWarning("❌ [WEBHOOK REJECTED] Unknown organization slug.");
+            _logger.LogWarning("Webhook rejected: unknown organization slug.");
             return (null, NotFound(new { message = $"Organization '{slug}' not found." }));
         }
 
         if (string.IsNullOrWhiteSpace(org.WebhookKeyHash))
         {
-            _logger.LogWarning("❌ [WEBHOOK REJECTED] Per-organization webhook key has not been generated yet.");
+            _logger.LogWarning("Webhook rejected: webhook key not configured for Org {OrgId}.", org.Id);
             return (null, Unauthorized(new { message = "Webhook key not configured for this organization." }));
         }
 
@@ -477,7 +462,7 @@ public class WebhooksController : ControllerBase
             var storedHash = Convert.FromHexString(org.WebhookKeyHash);
             if (providedHash.Length != storedHash.Length || !CryptographicOperations.FixedTimeEquals(providedHash, storedHash))
             {
-                _logger.LogWarning("❌ [WEBHOOK REJECTED] Invalid API Key for org '{OrgSlug}'.", slug);
+                _logger.LogWarning("Webhook rejected: invalid API key for Org {OrgId}.", org.Id);
                 return (null, Unauthorized(new { message = "Invalid API Key" }));
             }
         }
@@ -510,7 +495,7 @@ public class WebhooksController : ControllerBase
             };
             _db.Devices.Add(device);
             await _db.SaveChangesAsync();
-            _logger.LogInformation("📱 Registered new Device: '{Name}' ({Key}) for Org {OrgId}", name, key, orgId);
+            _logger.LogInformation("Registered new Device {DeviceId} for Org {OrgId}", device.Id, orgId);
         }
         else
         {

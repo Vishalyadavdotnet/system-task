@@ -127,4 +127,69 @@ public class SecurityServiceUnitTests
         Assert.DoesNotContain("CREATE SCHEMA", script);
         Assert.False(db.Database.HasPendingModelChanges());
     }
+
+    [Fact]
+    public void CorrelationIdMiddleware_AcceptsSafeIdAndRejectsHeaderInjection()
+    {
+        Assert.Equal("req-123_abc.1", SRAAS.Api.Middleware.CorrelationIdMiddleware.ResolveCorrelationId("req-123_abc.1"));
+
+        var generatedForNull = SRAAS.Api.Middleware.CorrelationIdMiddleware.ResolveCorrelationId(null);
+        Assert.Equal(32, generatedForNull.Length);
+
+        var generatedForUnsafe = SRAAS.Api.Middleware.CorrelationIdMiddleware.ResolveCorrelationId("bad\r\nX-Injected: 1");
+        Assert.NotEqual("bad\r\nX-Injected: 1", generatedForUnsafe);
+        Assert.Equal(32, generatedForUnsafe.Length);
+    }
+
+    [Fact]
+    public async Task GlobalExceptionHandler_ReturnsSanitizedProblemDetailsWithCorrelationId()
+    {
+        var captured = new List<Microsoft.AspNetCore.Mvc.ProblemDetails>();
+        var problemSvc = new StubProblemDetailsService(captured);
+        var handler = new SRAAS.Api.Middleware.GlobalExceptionHandler(
+            problemSvc,
+            new StubHostEnvironment { EnvironmentName = "Production" },
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SRAAS.Api.Middleware.GlobalExceptionHandler>.Instance);
+
+        var httpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        httpContext.TraceIdentifier = "corr-test-999";
+        httpContext.Request.Method = "GET";
+        httpContext.Request.Path = "/api/crash";
+
+        var handled = await handler.TryHandleAsync(
+            httpContext,
+            new InvalidOperationException("Sensitive DB connection detail"),
+            CancellationToken.None);
+
+        Assert.True(handled);
+        Assert.Equal(500, httpContext.Response.StatusCode);
+        var problem = Assert.Single(captured);
+        Assert.Equal(500, problem.Status);
+        Assert.Null(problem.Detail);
+        Assert.Equal("corr-test-999", problem.Extensions["correlationId"]);
+    }
+
+    private sealed class StubProblemDetailsService(List<Microsoft.AspNetCore.Mvc.ProblemDetails> sink)
+        : Microsoft.AspNetCore.Http.IProblemDetailsService
+    {
+        public ValueTask WriteAsync(Microsoft.AspNetCore.Http.ProblemDetailsContext context)
+        {
+            sink.Add(context.ProblemDetails);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask<bool> TryWriteAsync(Microsoft.AspNetCore.Http.ProblemDetailsContext context)
+        {
+            sink.Add(context.ProblemDetails);
+            return ValueTask.FromResult(true);
+        }
+    }
+
+    private sealed class StubHostEnvironment : Microsoft.Extensions.Hosting.IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = "Production";
+        public string ApplicationName { get; set; } = "SRAAS.Api";
+        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
+        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = null!;
+    }
 }

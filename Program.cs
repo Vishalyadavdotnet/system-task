@@ -4,12 +4,26 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Scalar.AspNetCore;
+using Serilog;
+using Serilog.Events;
+using Serilog.Formatting.Compact;
 using SRAAS.Api.Data;
 using SRAAS.Api.Enums;
+using SRAAS.Api.Middleware;
 using SRAAS.Api.Services;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Host.UseSerilog((context, services, loggerConfiguration) =>
+    loggerConfiguration
+        .ReadFrom.Configuration(context.Configuration)
+        .ReadFrom.Services(services)
+        .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.EntityFrameworkCore", LogEventLevel.Warning)
+        .Enrich.FromLogContext()
+        .Enrich.WithProperty("Application", "SRAAS.Api")
+        .WriteTo.Console(new RenderedCompactJsonFormatter()));
 
 // ═══════════════════════════════════════════════════
 //  DATABASE
@@ -124,6 +138,14 @@ builder.Services.AddHostedService<RefreshTokenCleanupService>();
 // ═══════════════════════════════════════════════════
 builder.Services.AddOpenApi("v1");
 builder.Services.AddHealthChecks();
+builder.Services.AddProblemDetails(options =>
+{
+    options.CustomizeProblemDetails = ctx =>
+    {
+        ctx.ProblemDetails.Extensions["correlationId"] = ctx.HttpContext.TraceIdentifier;
+    };
+});
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 
 // ═══════════════════════════════════════════════════
 //  CONTROLLERS + JSON
@@ -177,8 +199,6 @@ if (args.Contains("--migrate"))
 
 if (app.Environment.IsDevelopment())
 {
-    app.UseDeveloperExceptionPage();
-
     // OpenAPI JSON & Scalar UI only exposed in Development
     app.MapOpenApi();
     app.MapScalarApiReference(options =>
@@ -198,6 +218,9 @@ else
 }
 
 app.UseForwardedHeaders();
+app.UseMiddleware<CorrelationIdMiddleware>();
+app.UseExceptionHandler();
+app.UseSerilogRequestLogging();
 app.Use(async (context, next) =>
 {
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";

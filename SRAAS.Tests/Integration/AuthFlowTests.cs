@@ -24,6 +24,7 @@ public class AuthFlowTests
             new RegisterOrgRequest("Forbidden Org", "forbidden-org", "Admin", "adm@forbidden.test", "StrongPass#2026!"));
 
         Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
+        Assert.True(resp.Headers.Contains("X-Correlation-Id"));
     }
 
     [Fact]
