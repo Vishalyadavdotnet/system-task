@@ -26,13 +26,13 @@ public class SraasDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
-        // ─── Map PostgreSQL enums to lowercase strings ───
-        modelBuilder.HasPostgresEnum<AppTypeEnum>("app_type_enum");
-        modelBuilder.HasPostgresEnum<MemberRoleEnum>("member_role_enum");
-        modelBuilder.HasPostgresEnum<MemberStatusEnum>("member_status_enum");
-        modelBuilder.HasPostgresEnum<InviteTypeEnum>("invite_type_enum");
-        modelBuilder.HasPostgresEnum<ChannelTypeEnum>("channel_type_enum");
-        modelBuilder.HasPostgresEnum<ContentTypeEnum>("content_type_enum");
+        // ─── Map PostgreSQL enums to lowercase strings in public schema ───
+        modelBuilder.HasPostgresEnum<AppTypeEnum>("public", "app_type_enum");
+        modelBuilder.HasPostgresEnum<MemberRoleEnum>("public", "member_role_enum");
+        modelBuilder.HasPostgresEnum<MemberStatusEnum>("public", "member_status_enum");
+        modelBuilder.HasPostgresEnum<InviteTypeEnum>("public", "invite_type_enum");
+        modelBuilder.HasPostgresEnum<ChannelTypeEnum>("public", "channel_type_enum");
+        modelBuilder.HasPostgresEnum<ContentTypeEnum>("public", "content_type_enum");
 
         // ═══════════════════════════════════════════════════
         //  ORGANIZATIONS
@@ -91,7 +91,10 @@ public class SraasDbContext : DbContext
             entity.Property(e => e.Name).HasColumnName("name").IsRequired();
             entity.Property(e => e.Email).HasColumnName("email").IsRequired();
             entity.Property(e => e.PasswordHash).HasColumnName("password_hash").IsRequired();
-            entity.Property(e => e.Role).HasColumnName("role").HasDefaultValue(MemberRoleEnum.Member);
+            entity.Property(e => e.Role)
+                .HasColumnName("role")
+                .HasDefaultValue(MemberRoleEnum.Member)
+                .HasSentinel((MemberRoleEnum)(-1));
             entity.Property(e => e.Status).HasColumnName("status").HasDefaultValue(MemberStatusEnum.Active);
             entity.Property(e => e.IsActive).HasColumnName("is_active").HasDefaultValue(true);
             entity.Property(e => e.FailedLoginAttempts).HasColumnName("failed_login_attempts").HasDefaultValue(0);
@@ -125,7 +128,10 @@ public class SraasDbContext : DbContext
             entity.Property(e => e.OrgId).HasColumnName("org_id");
             entity.Property(e => e.CreatedBy).HasColumnName("created_by");
             entity.Property(e => e.InviteCode).HasColumnName("invite_code").IsRequired();
-            entity.Property(e => e.InviteType).HasColumnName("invite_type").HasDefaultValue(InviteTypeEnum.Multi);
+            entity.Property(e => e.InviteType)
+                .HasColumnName("invite_type")
+                .HasDefaultValue(InviteTypeEnum.Multi)
+                .HasSentinel((InviteTypeEnum)(-1));
             entity.Property(e => e.MaxUses).HasColumnName("max_uses").HasDefaultValue(1);
             entity.Property(e => e.UsedCount).HasColumnName("used_count").HasDefaultValue(0);
             entity.Property(e => e.ExpiresAt).HasColumnName("expires_at");

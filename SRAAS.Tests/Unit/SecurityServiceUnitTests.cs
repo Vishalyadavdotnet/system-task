@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using SRAAS.Api.Services;
 using SRAAS.Tests.Infrastructure;
 
@@ -53,5 +55,72 @@ public class SecurityServiceUnitTests
     public void SerializableRetryHelper_DetectsNonSerializationAsFalse()
     {
         Assert.False(SerializableRetryHelper.IsSerializationFailure(new InvalidOperationException("nope")));
+    }
+
+    [Fact]
+    public async Task GenerateJwt_PreservesSubOrgIdAndRoleClaimsUnderJsonWebTokenHandler()
+    {
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Jwt:Issuer"] = "SRAAS.Api",
+                ["Jwt:Audience"] = "SRAAS.Client",
+                ["Jwt:Secret"] = "IntegrationTestSuperSecretKeyMinimum32Chars!!"
+            })
+            .Build();
+
+        var auth = new AuthService(null!, new PasswordService(), null!, config);
+        var member = new SRAAS.Api.Entities.OrgMember
+        {
+            Id = Guid.NewGuid(),
+            OrgId = Guid.NewGuid(),
+            Role = SRAAS.Api.Enums.MemberRoleEnum.Admin,
+            Email = "admin@test.com",
+            Name = "Admin"
+        };
+
+        var jwt = auth.GenerateJwt(member);
+        var handler = new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler { MapInboundClaims = false };
+        var result = await handler.ValidateTokenAsync(jwt, new Microsoft.IdentityModel.Tokens.TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+            ValidIssuer = "SRAAS.Api",
+            ValidAudience = "SRAAS.Client",
+            IssuerSigningKey = new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(
+                Encoding.UTF8.GetBytes("IntegrationTestSuperSecretKeyMinimum32Chars!!")),
+            NameClaimType = "sub",
+            RoleClaimType = "role",
+            ClockSkew = TimeSpan.Zero
+        });
+
+        Assert.True(result.IsValid);
+        Assert.Equal("admin", result.ClaimsIdentity.FindFirst("role")?.Value);
+        Assert.Equal(member.Id.ToString(), result.ClaimsIdentity.FindFirst("sub")?.Value);
+        Assert.Equal(member.OrgId.ToString(), result.ClaimsIdentity.FindFirst("org_id")?.Value);
+    }
+
+    [Fact]
+    public void DbContext_CreateScript_MapsPostgresEnumsInPublicSchemaWithoutDuplicateSchema()
+    {
+        var options = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<SRAAS.Api.Data.SraasDbContext>()
+            .UseNpgsql("Host=localhost;Database=dummy;Username=postgres;Password=postgres", npgsql =>
+            {
+                npgsql.MapEnum<SRAAS.Api.Enums.AppTypeEnum>("app_type_enum");
+                npgsql.MapEnum<SRAAS.Api.Enums.MemberRoleEnum>("member_role_enum");
+                npgsql.MapEnum<SRAAS.Api.Enums.MemberStatusEnum>("member_status_enum");
+                npgsql.MapEnum<SRAAS.Api.Enums.InviteTypeEnum>("invite_type_enum");
+                npgsql.MapEnum<SRAAS.Api.Enums.ChannelTypeEnum>("channel_type_enum");
+                npgsql.MapEnum<SRAAS.Api.Enums.ContentTypeEnum>("content_type_enum");
+            })
+            .Options;
+
+        using var db = new SRAAS.Api.Data.SraasDbContext(options);
+        var script = Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions.GenerateCreateScript(db.Database);
+
+        Assert.DoesNotContain("CREATE SCHEMA channel_type_enum", script);
+        Assert.Contains("channel_type_enum", script);
     }
 }
