@@ -5,7 +5,15 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>15636c07-8611-451c-afa6-1448f41c592e</UserSecretsId>
+    <DefaultItemExcludes>$(DefaultItemExcludes);SRAAS.Tests\**</DefaultItemExcludes>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="SRAAS.Tests\**" />
+    <EmbeddedResource Remove="SRAAS.Tests\**" />
+    <Content Remove="SRAAS.Tests\**" />
+    <None Remove="SRAAS.Tests\**" />
+  </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="Data\common-passwords-10k.txt" />

@@ -21,7 +21,11 @@ if (!string.IsNullOrWhiteSpace(rawConnStr))
     var configuredCert = builder.Configuration["Database:RootCertificatePath"];
     var defaultCert = Path.Combine(AppContext.BaseDirectory, "Certificates", "prod-ca-2021.crt");
     var certPath = !string.IsNullOrWhiteSpace(configuredCert) ? configuredCert : defaultCert;
-    if (File.Exists(certPath))
+    if (!builder.Environment.IsEnvironment("Testing")
+        && File.Exists(certPath)
+        && csb.SslMode != Npgsql.SslMode.Disable
+        && !string.Equals(csb.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+        && csb.Host != "127.0.0.1")
     {
         csb.RootCertificate = certPath;
         csb.SslMode = Npgsql.SslMode.VerifyFull;
@@ -242,3 +246,5 @@ app.MapGet("/health/db", async (SraasDbContext db, CancellationToken ct) =>
 app.MapControllers();
 
 app.Run();
+
+public partial class Program { }
