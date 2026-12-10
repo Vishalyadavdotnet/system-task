@@ -14,27 +14,30 @@ var builder = WebApplication.CreateBuilder(args);
 // ═══════════════════════════════════════════════════
 //  DATABASE
 // ═══════════════════════════════════════════════════
-var rawConnStr = builder.Configuration.GetConnectionString("DefaultConnection");
-if (!string.IsNullOrWhiteSpace(rawConnStr))
+// Resolve connection string & cert via IServiceProvider so test hosts / deferred configuration overrides apply cleanly.
+builder.Services.AddDbContext<SraasDbContext>((sp, options) =>
 {
-    var csb = new Npgsql.NpgsqlConnectionStringBuilder(rawConnStr);
-    var configuredCert = builder.Configuration["Database:RootCertificatePath"];
-    var defaultCert = Path.Combine(AppContext.BaseDirectory, "Certificates", "prod-ca-2021.crt");
-    var certPath = !string.IsNullOrWhiteSpace(configuredCert) ? configuredCert : defaultCert;
-    if (!builder.Environment.IsEnvironment("Testing")
-        && File.Exists(certPath)
-        && csb.SslMode != Npgsql.SslMode.Disable
-        && !string.Equals(csb.Host, "localhost", StringComparison.OrdinalIgnoreCase)
-        && csb.Host != "127.0.0.1")
+    var config = sp.GetRequiredService<IConfiguration>();
+    var env = sp.GetRequiredService<IWebHostEnvironment>();
+    var rawConnStr = config.GetConnectionString("DefaultConnection");
+    if (!string.IsNullOrWhiteSpace(rawConnStr))
     {
-        csb.RootCertificate = certPath;
-        csb.SslMode = Npgsql.SslMode.VerifyFull;
-        rawConnStr = csb.ConnectionString;
+        var csb = new Npgsql.NpgsqlConnectionStringBuilder(rawConnStr);
+        var configuredCert = config["Database:RootCertificatePath"];
+        var defaultCert = Path.Combine(AppContext.BaseDirectory, "Certificates", "prod-ca-2021.crt");
+        var certPath = !string.IsNullOrWhiteSpace(configuredCert) ? configuredCert : defaultCert;
+        if (!env.IsEnvironment("Testing")
+            && File.Exists(certPath)
+            && csb.SslMode != Npgsql.SslMode.Disable
+            && !string.Equals(csb.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+            && csb.Host != "127.0.0.1")
+        {
+            csb.RootCertificate = certPath;
+            csb.SslMode = Npgsql.SslMode.VerifyFull;
+            rawConnStr = csb.ConnectionString;
+        }
     }
-}
 
-builder.Services.AddDbContext<SraasDbContext>(options =>
-{
     options.UseNpgsql(
         rawConnStr,
         npgsql =>
@@ -52,7 +55,10 @@ builder.Services.AddDbContext<SraasDbContext>(options =>
 //  JWT AUTHENTICATION
 // ═══════════════════════════════════════════════════
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
+    .AddJwtBearer();
+
+builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+    .Configure<IConfiguration>((options, config) =>
     {
         options.TokenValidationParameters = new TokenValidationParameters
         {
@@ -60,10 +66,10 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateAudience         = true,
             ValidateLifetime         = true,
             ValidateIssuerSigningKey = true,
-            ValidIssuer              = builder.Configuration["Jwt:Issuer"],
-            ValidAudience            = builder.Configuration["Jwt:Audience"],
+            ValidIssuer              = config["Jwt:Issuer"],
+            ValidAudience            = config["Jwt:Audience"],
             IssuerSigningKey         = new SymmetricSecurityKey(
-                Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Secret"]!)),
+                Encoding.UTF8.GetBytes(config["Jwt:Secret"]!)),
             ClockSkew = TimeSpan.Zero
         };
     });
