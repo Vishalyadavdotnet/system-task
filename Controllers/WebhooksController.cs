@@ -79,6 +79,12 @@ public class WebhooksController : ControllerBase
         [JsonPropertyName("platform")]
         public string? Platform { get; set; }
 
+        [JsonPropertyName("device_id")]
+        public string? DeviceId { get; set; }
+
+        [JsonPropertyName("device_name")]
+        public string? DeviceName { get; set; }
+
         [JsonPropertyName("messages")]
         public List<SyncMessageDto> Messages { get; set; } = new();
     }
@@ -140,6 +146,7 @@ public class WebhooksController : ControllerBase
         try
         {
             var appCache = new Dictionary<string, App>(StringComparer.OrdinalIgnoreCase);
+            var deviceId = await ResolveOrUpsertDeviceAsync(org.Id, request.DeviceId, request.DeviceName);
             var seenInBatch = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var msg in request.Messages)
@@ -192,9 +199,9 @@ public class WebhooksController : ControllerBase
 
                 _logger.LogInformation("📩 Processing message for Chat: '{Chat}', Sender: '{Sender}'", chatName, senderName);
 
-                // Find channel — pick the OLDEST one if duplicates exist (fixes race condition)
+                // Find channel scoped to app + device — pick the OLDEST one if duplicates exist
                 var channel = await _db.Channels
-                    .Where(c => c.AppId == app.Id && c.Name != null && c.Name.ToLower() == chatName.ToLower())
+                    .Where(c => c.AppId == app.Id && c.DeviceId == deviceId && c.Name != null && c.Name.ToLower() == chatName.ToLower())
                     .OrderBy(c => c.CreatedAt)
                     .FirstOrDefaultAsync();
 
@@ -204,12 +211,13 @@ public class WebhooksController : ControllerBase
                     {
                         AppId = app.Id,
                         OrgId = org.Id,
+                        DeviceId = deviceId,
                         Name = chatName,
                         ChannelType = ChannelTypeEnum.General
                     };
                     _db.Channels.Add(channel);
                     await _db.SaveChangesAsync();
-                    _logger.LogInformation("🆕 Created new Channel: '{Chat}'", chatName);
+                    _logger.LogInformation("🆕 Created new Channel: '{Chat}' (DeviceId: {DeviceId})", chatName, deviceId);
                 }
 
                 // Create timestamp
@@ -312,6 +320,8 @@ public class WebhooksController : ControllerBase
     public async Task<IActionResult> UploadWhatsAppMedia(
         [FromForm] IFormFile file,
         [FromForm] string? orgSlug,
+        [FromForm] string? deviceId,
+        [FromForm] string? deviceName,
         [FromForm] string? chatName,
         [FromForm] string? senderName,
         [FromForm] string? caption,
@@ -366,8 +376,10 @@ public class WebhooksController : ControllerBase
                 await _db.SaveChangesAsync();
             }
 
+            var resolvedDeviceId = await ResolveOrUpsertDeviceAsync(org.Id, deviceId, deviceName);
+
             var channel = await _db.Channels
-                .Where(c => c.AppId == app.Id && c.Name != null && c.Name.ToLower() == normalizedChat.ToLower())
+                .Where(c => c.AppId == app.Id && c.DeviceId == resolvedDeviceId && c.Name != null && c.Name.ToLower() == normalizedChat.ToLower())
                 .OrderBy(c => c.CreatedAt)
                 .FirstOrDefaultAsync();
 
@@ -377,6 +389,7 @@ public class WebhooksController : ControllerBase
                 {
                     AppId = app.Id,
                     OrgId = org.Id,
+                    DeviceId = resolvedDeviceId,
                     Name = normalizedChat,
                     ChannelType = ChannelTypeEnum.General
                 };
@@ -454,6 +467,40 @@ public class WebhooksController : ControllerBase
         {
             orgLock.Release();
         }
+    }
+
+    private async Task<Guid?> ResolveOrUpsertDeviceAsync(Guid orgId, string? rawDeviceKey, string? rawDeviceName)
+    {
+        var key = rawDeviceKey?.Trim();
+        if (string.IsNullOrWhiteSpace(key))
+            return null;
+
+        var name = string.IsNullOrWhiteSpace(rawDeviceName) ? key : rawDeviceName.Trim();
+        var device = await _db.Devices
+            .FirstOrDefaultAsync(d => d.OrgId == orgId && d.DeviceKey == key);
+
+        if (device == null)
+        {
+            device = new Device
+            {
+                OrgId = orgId,
+                DeviceKey = key,
+                DeviceName = name,
+                LastSeenAt = DateTime.UtcNow
+            };
+            _db.Devices.Add(device);
+            await _db.SaveChangesAsync();
+            _logger.LogInformation("📱 Registered new Device: '{Name}' ({Key}) for Org {OrgId}", name, key, orgId);
+        }
+        else
+        {
+            device.LastSeenAt = DateTime.UtcNow;
+            if (!string.IsNullOrWhiteSpace(rawDeviceName) && device.DeviceName != name)
+                device.DeviceName = name;
+            await _db.SaveChangesAsync();
+        }
+
+        return device.Id;
     }
 
     private static string DetectMediaMime(byte[] bytes)

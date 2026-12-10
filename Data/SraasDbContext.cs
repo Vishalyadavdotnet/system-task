@@ -9,6 +9,7 @@ public class SraasDbContext : DbContext
     public SraasDbContext(DbContextOptions<SraasDbContext> options) : base(options) { }
 
     public DbSet<Organization> Organizations => Set<Organization>();
+    public DbSet<Device> Devices => Set<Device>();
     public DbSet<App> Apps => Set<App>();
     public DbSet<OrgMember> OrgMembers => Set<OrgMember>();
     public DbSet<OrgInvite> OrgInvites => Set<OrgInvite>();
@@ -178,6 +179,29 @@ public class SraasDbContext : DbContext
         });
 
         // ═══════════════════════════════════════════════════
+        //  DEVICES
+        // ═══════════════════════════════════════════════════
+        modelBuilder.Entity<Device>(entity =>
+        {
+            entity.ToTable("devices");
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.Id).HasColumnName("id").HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(e => e.OrgId).HasColumnName("org_id");
+            entity.Property(e => e.DeviceKey).HasColumnName("device_key").IsRequired();
+            entity.Property(e => e.DeviceName).HasColumnName("device_name").IsRequired();
+            entity.Property(e => e.LastSeenAt).HasColumnName("last_seen_at").HasDefaultValueSql("now()");
+            entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
+
+            entity.HasOne(e => e.Organization)
+                  .WithMany()
+                  .HasForeignKey(e => e.OrgId)
+                  .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(e => new { e.OrgId, e.DeviceKey }).IsUnique();
+        });
+
+        // ═══════════════════════════════════════════════════
         //  CHANNELS
         // ═══════════════════════════════════════════════════
         modelBuilder.Entity<Channel>(entity =>
@@ -188,6 +212,7 @@ public class SraasDbContext : DbContext
             entity.Property(e => e.Id).HasColumnName("id").HasDefaultValueSql("gen_random_uuid()");
             entity.Property(e => e.AppId).HasColumnName("app_id");
             entity.Property(e => e.OrgId).HasColumnName("org_id");
+            entity.Property(e => e.DeviceId).HasColumnName("device_id");
             entity.Property(e => e.Name).HasColumnName("name");
             entity.Property(e => e.ChannelType).HasColumnName("channel_type").HasDefaultValue(ChannelTypeEnum.General);
             entity.Property(e => e.IsPrivate).HasColumnName("is_private").HasDefaultValue(false);
@@ -204,12 +229,18 @@ public class SraasDbContext : DbContext
                   .HasForeignKey(e => e.OrgId)
                   .OnDelete(DeleteBehavior.Restrict);
 
+            entity.HasOne(e => e.Device)
+                  .WithMany(d => d.Channels)
+                  .HasForeignKey(e => e.DeviceId)
+                  .OnDelete(DeleteBehavior.SetNull);
+
             entity.HasOne(e => e.Creator)
                   .WithMany()
                   .HasForeignKey(e => e.CreatedBy)
                   .OnDelete(DeleteBehavior.SetNull);
 
             entity.HasIndex(e => e.AppId).HasDatabaseName("idx_channels_app");
+            entity.HasIndex(e => e.DeviceId).HasDatabaseName("idx_channels_device");
         });
 
         // ═══════════════════════════════════════════════════

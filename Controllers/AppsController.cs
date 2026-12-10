@@ -39,15 +39,15 @@ public class AppsController : ControllerBase
     }
 
     /// <summary>
-    /// GET /api/apps/{id}/channels — Bearer. List channels belonging to a specific app.
+    /// GET /api/apps/{id}/channels?deviceId={deviceId} — Bearer. List channels belonging to a specific app (optionally scoped to a device).
     /// </summary>
     [HttpGet("{id:guid}/channels")]
-    public async Task<IActionResult> ListChannels(Guid id)
+    public async Task<IActionResult> ListChannels(Guid id, [FromQuery] Guid? deviceId = null)
     {
         var orgId = GetCurrentOrgId();
 
         var rawChannels = await _db.Channels
-            .Where(c => c.AppId == id && c.OrgId == orgId)
+            .Where(c => c.AppId == id && c.OrgId == orgId && (!deviceId.HasValue || c.DeviceId == deviceId.Value))
             .Select(c => new
             {
                 c.Id,

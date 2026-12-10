@@ -115,6 +115,32 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
+// Ensure additive multi-device schema exists without manual migration friction
+using (var scope = app.Services.CreateScope())
+{
+    try
+    {
+        var db = scope.ServiceProvider.GetRequiredService<SraasDbContext>();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS devices (
+                id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+                device_key text NOT NULL,
+                device_name text NOT NULL,
+                last_seen_at timestamptz NOT NULL DEFAULT now(),
+                created_at timestamptz NOT NULL DEFAULT now()
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_org_key ON devices(org_id, device_key);
+            ALTER TABLE channels ADD COLUMN IF NOT EXISTS device_id uuid NULL REFERENCES devices(id) ON DELETE SET NULL;
+            CREATE INDEX IF NOT EXISTS idx_channels_device ON channels(device_id);
+        """);
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[Startup Schema Check] {ex.Message}");
+    }
+}
+
 // ═══════════════════════════════════════════════════
 //  MIDDLEWARE PIPELINE
 // ═══════════════════════════════════════════════════
