@@ -131,6 +131,7 @@ builder.Services.AddScoped<IPasswordService, PasswordService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IChannelAccessService, ChannelAccessService>();
+builder.Services.AddScoped<IWhatsAppSyncService, WhatsAppSyncService>();
 builder.Services.AddHostedService<RefreshTokenCleanupService>();
 
 // ═══════════════════════════════════════════════════
