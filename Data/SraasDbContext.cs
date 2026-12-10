@@ -26,13 +26,13 @@ public class SraasDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
-        // ─── Map PostgreSQL enums to lowercase strings in public schema ───
-        modelBuilder.HasPostgresEnum<AppTypeEnum>("public", "app_type_enum");
-        modelBuilder.HasPostgresEnum<MemberRoleEnum>("public", "member_role_enum");
-        modelBuilder.HasPostgresEnum<MemberStatusEnum>("public", "member_status_enum");
-        modelBuilder.HasPostgresEnum<InviteTypeEnum>("public", "invite_type_enum");
-        modelBuilder.HasPostgresEnum<ChannelTypeEnum>("public", "channel_type_enum");
-        modelBuilder.HasPostgresEnum<ContentTypeEnum>("public", "content_type_enum");
+        // ─── Map PostgreSQL enums to lowercase strings in default schema ───
+        modelBuilder.HasPostgresEnum<AppTypeEnum>(name: "app_type_enum");
+        modelBuilder.HasPostgresEnum<MemberRoleEnum>(name: "member_role_enum");
+        modelBuilder.HasPostgresEnum<MemberStatusEnum>(name: "member_status_enum");
+        modelBuilder.HasPostgresEnum<InviteTypeEnum>(name: "invite_type_enum");
+        modelBuilder.HasPostgresEnum<ChannelTypeEnum>(name: "channel_type_enum");
+        modelBuilder.HasPostgresEnum<ContentTypeEnum>(name: "content_type_enum");
 
         // ═══════════════════════════════════════════════════
         //  ORGANIZATIONS

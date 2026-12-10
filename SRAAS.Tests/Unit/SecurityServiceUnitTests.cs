@@ -120,7 +120,10 @@ public class SecurityServiceUnitTests
         using var db = new SRAAS.Api.Data.SraasDbContext(options);
         var script = Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions.GenerateCreateScript(db.Database);
 
-        Assert.DoesNotContain("CREATE SCHEMA channel_type_enum", script);
-        Assert.Contains("channel_type_enum", script);
+        var createTypeLines = script.Split('\n')
+            .Where(l => l.Contains("CREATE TYPE", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        Assert.Equal(6, createTypeLines.Count);
+        Assert.DoesNotContain("CREATE SCHEMA", script);
     }
 }
