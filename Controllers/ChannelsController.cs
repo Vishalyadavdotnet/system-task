@@ -70,9 +70,11 @@ public class ChannelsController : ControllerBase
 
         if (before.HasValue)
         {
-            var cursor = await _db.Messages.FindAsync(before.Value);
-            if (cursor != null)
-                query = query.Where(m => m.CreatedAt < cursor.CreatedAt);
+            var cursor = await _db.Messages
+                .FirstOrDefaultAsync(m => m.Id == before.Value && m.ChannelId == channelId && m.OrgId == orgId && !m.IsDeleted);
+            if (cursor == null)
+                return BadRequest(new { message = "Invalid pagination cursor for this channel." });
+            query = query.Where(m => m.CreatedAt < cursor.CreatedAt);
         }
 
         var messages = await query

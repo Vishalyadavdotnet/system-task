@@ -7,13 +7,13 @@ namespace SRAAS.Api.DTOs;
 // ═══════════════════════════════════════════════════
 
 public record LoginRequest(
-    [property: Required, EmailAddress, MaxLength(255)] string Email,
-    [property: Required, MinLength(6), MaxLength(128)] string Password,
-    [property: Required, MaxLength(100)] string OrgSlug
+    [Required, EmailAddress, MaxLength(255)] string Email,
+    [Required, MinLength(1), MaxLength(128)] string Password,
+    [Required, MaxLength(100)] string OrgSlug
 );
 
 public record RefreshRequest(
-    [property: Required, MinLength(10), MaxLength(512)] string RefreshToken
+    [Required, MinLength(10), MaxLength(512)] string RefreshToken
 );
 
 public record AuthMemberDto(Guid Id, string Email, string Name, string Role);
@@ -25,17 +25,17 @@ public record AuthResponse(string AccessToken, string RefreshToken, AuthMemberDt
 // ═══════════════════════════════════════════════════
 
 public record CreateInviteRequest(
-    [property: Range(1, 500)] int MaxUses = 1,
-    [property: Range(1, 365)] int ExpiryDays = 7,
-    [property: MaxLength(20)] string InviteType = "multi"
+    [Range(1, 500)] int MaxUses = 1,
+    [Range(1, 365)] int ExpiryDays = 7,
+    [MaxLength(20)] string InviteType = "multi"
 );
 
 public record JoinRequest(
-    [property: Required, MaxLength(64)] string InviteCode,
-    [property: Required, MaxLength(100)] string OrgSlug,
-    [property: Required, MinLength(2), MaxLength(100)] string Name,
-    [property: Required, EmailAddress, MaxLength(255)] string Email,
-    [property: Required, MinLength(8), MaxLength(128)] string Password
+    [Required, MaxLength(64)] string InviteCode,
+    [Required, MaxLength(100)] string OrgSlug,
+    [Required, MinLength(2), MaxLength(100)] string Name,
+    [Required, EmailAddress, MaxLength(255)] string Email,
+    [Required, MinLength(12), MaxLength(128)] string Password
 );
 
 public record InviteResponse(
@@ -64,15 +64,15 @@ public record OrgResponse(
 );
 
 public record UpdateSeatLimitRequest(
-    [property: Range(1, 500)] int NewSeatLimit
+    [Range(1, 500)] int NewSeatLimit
 );
 
 public record RegisterOrgRequest(
-    [property: Required, MinLength(2), MaxLength(120)] string OrgName,
-    [property: Required, MinLength(2), MaxLength(100), RegularExpression("^[a-z0-9-]+$", ErrorMessage = "Slug must be lowercase alphanumeric with hyphens.")] string OrgSlug,
-    [property: Required, MinLength(2), MaxLength(100)] string AdminName,
-    [property: Required, EmailAddress, MaxLength(255)] string AdminEmail,
-    [property: Required, MinLength(8), MaxLength(128)] string AdminPassword
+    [Required, MinLength(2), MaxLength(120)] string OrgName,
+    [Required, MinLength(2), MaxLength(100), RegularExpression("^[a-z0-9-]+$", ErrorMessage = "Slug must be lowercase alphanumeric with hyphens.")] string OrgSlug,
+    [Required, MinLength(2), MaxLength(100)] string AdminName,
+    [Required, EmailAddress, MaxLength(255)] string AdminEmail,
+    [Required, MinLength(12), MaxLength(128)] string AdminPassword
 );
 
 // ═══════════════════════════════════════════════════
@@ -106,9 +106,9 @@ public record AppResponse(
 // ═══════════════════════════════════════════════════
 
 public record CreateChannelRequest(
-    [property: Required] Guid AppId,
-    [property: Required, MinLength(1), MaxLength(120)] string Name,
-    [property: MaxLength(30)] string ChannelType = "general",
+    [Required] Guid AppId,
+    [Required, MinLength(1), MaxLength(120)] string Name,
+    [MaxLength(30)] string ChannelType = "general",
     bool IsPrivate = false
 );
 
@@ -128,8 +128,8 @@ public record ChannelResponse(
 // ═══════════════════════════════════════════════════
 
 public record SendMessageRequest(
-    [property: Required, MinLength(1), MaxLength(8000)] string Content,
-    [property: MaxLength(30)] string ContentType = "text",
+    [Required, MinLength(1), MaxLength(8000)] string Content,
+    [MaxLength(30)] string ContentType = "text",
     Guid? ReplyToId = null
 );
 
@@ -159,7 +159,7 @@ public record ReactionResponse(Guid Id, string Emoji, Guid OrgMemberId, string? 
 // ═══════════════════════════════════════════════════
 
 public record AddReactionRequest(
-    [property: Required, MinLength(1), MaxLength(32)] string Emoji
+    [Required, MinLength(1), MaxLength(32)] string Emoji
 );
 
 // ═══════════════════════════════════════════════════

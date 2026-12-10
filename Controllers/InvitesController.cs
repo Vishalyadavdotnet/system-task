@@ -130,59 +130,50 @@ public class InvitesController : ControllerBase
     [HttpPost("join")]
     public async Task<IActionResult> JoinOrg([FromBody] JoinRequest request)
     {
-        // Begin SERIALIZABLE transaction before reading invite/member counts to prevent race conditions
-        using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+        var (pwdOk, pwdErr) = PasswordPolicyValidator.Validate(request.Password);
+        if (!pwdOk)
+            return BadRequest(new { message = pwdErr });
 
-        try
+        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var normalizedSlug = request.OrgSlug.Trim().ToLowerInvariant();
+        var normalizedCode = request.InviteCode.Trim();
+        var passwordHash = _passwordService.Hash(request.Password);
+
+        return await SerializableRetryHelper.ExecuteAsync<IActionResult>(_db, async () =>
         {
             var invite = await _db.OrgInvites
                 .Include(i => i.Organization)
                 .FirstOrDefaultAsync(i =>
-                    i.InviteCode == request.InviteCode &&
-                    i.Organization.Slug == request.OrgSlug &&
+                    i.InviteCode == normalizedCode &&
+                    i.Organization.Slug == normalizedSlug &&
                     i.IsActive &&
                     i.ExpiresAt > DateTime.UtcNow);
 
             if (invite == null)
-            {
-                await tx.RollbackAsync();
                 return BadRequest(new { message = "Invalid or expired invite link." });
-            }
 
             if (invite.UsedCount >= invite.MaxUses)
-            {
-                await tx.RollbackAsync();
                 return BadRequest(new { message = "This invite link has reached its limit." });
-            }
 
-            // Actual DB count — do not trust cached seats_used alone
             var actualCount = await _db.OrgMembers
                 .CountAsync(m => m.OrgId == invite.OrgId && m.IsActive);
 
             if (actualCount >= invite.Organization.SeatLimit)
-            {
-                await tx.RollbackAsync();
                 return BadRequest(new { message = "Organisation is full. Contact your admin." });
-            }
 
-            // Check duplicate email within the org
             var exists = await _db.OrgMembers
-                .AnyAsync(m => m.OrgId == invite.OrgId && m.Email == request.Email);
+                .AnyAsync(m => m.OrgId == invite.OrgId && m.Email.ToLower() == normalizedEmail);
 
             if (exists)
-            {
-                await tx.RollbackAsync();
                 return BadRequest(new { message = "An account with this email already exists in this organisation." });
-            }
 
-            // Create member
             var member = new OrgMember
             {
                 OrgId = invite.OrgId,
                 InviteId = invite.Id,
-                Name = request.Name,
-                Email = request.Email,
-                PasswordHash = _passwordService.Hash(request.Password),
+                Name = request.Name.Trim(),
+                Email = normalizedEmail,
+                PasswordHash = passwordHash,
                 Role = MemberRoleEnum.Member
             };
 
@@ -192,7 +183,6 @@ public class InvitesController : ControllerBase
 
             await _db.SaveChangesAsync();
 
-            // Audit log
             _db.AuditLogs.Add(new AuditLog
             {
                 OrgId = invite.OrgId,
@@ -205,15 +195,8 @@ public class InvitesController : ControllerBase
             });
 
             await _db.SaveChangesAsync();
-            await tx.CommitAsync();
-
             return Ok(new { message = "Joined successfully.", memberId = member.Id });
-        }
-        catch
-        {
-            await tx.RollbackAsync();
-            throw;
-        }
+        });
     }
 
     private static string GenerateInviteCode()

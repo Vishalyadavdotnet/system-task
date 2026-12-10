@@ -42,24 +42,33 @@ public class OrganizationsController : ControllerBase
             if (string.IsNullOrWhiteSpace(expectedSetupKey) || setupKey != expectedSetupKey)
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "Public organization registration is disabled." });
         }
+        var (pwdOk, pwdErr) = PasswordPolicyValidator.Validate(request.AdminPassword);
+        if (!pwdOk)
+            return BadRequest(new { message = pwdErr });
+
+        var normalizedSlug = request.OrgSlug.Trim().ToLowerInvariant();
+        var normalizedEmail = request.AdminEmail.Trim().ToLowerInvariant();
+
         // Check if slug is taken
-        if (await _db.Organizations.AnyAsync(o => o.Slug == request.OrgSlug))
+        if (await _db.Organizations.AnyAsync(o => o.Slug == normalizedSlug))
             return BadRequest(new { message = "Organization slug is already taken." });
 
         // Check if email is globally taken (or in any org)
-        if (await _db.OrgMembers.AnyAsync(m => m.Email == request.AdminEmail))
+        if (await _db.OrgMembers.AnyAsync(m => m.Email.ToLower() == normalizedEmail))
             return BadRequest(new { message = "Email is already registered." });
 
         using var tx = await _db.Database.BeginTransactionAsync();
 
         try
         {
+            var (plainWebhookKey, webhookKeyHash) = GenerateHashedWebhookKey();
             var org = new Organization
             {
-                Name = request.OrgName,
-                Slug = request.OrgSlug,
+                Name = request.OrgName.Trim(),
+                Slug = normalizedSlug,
                 SeatLimit = 10,
-                SeatsUsed = 1
+                SeatsUsed = 1,
+                WebhookKeyHash = webhookKeyHash
             };
 
             _db.Organizations.Add(org);
@@ -68,8 +77,8 @@ public class OrganizationsController : ControllerBase
             var admin = new OrgMember
             {
                 OrgId = org.Id,
-                Name = request.AdminName,
-                Email = request.AdminEmail,
+                Name = request.AdminName.Trim(),
+                Email = normalizedEmail,
                 PasswordHash = _passwordService.Hash(request.AdminPassword),
                 Role = MemberRoleEnum.Admin,
                 Status = MemberStatusEnum.Active,
@@ -105,7 +114,8 @@ public class OrganizationsController : ControllerBase
             {
                 message = "Organization registered successfully.",
                 orgId = org.Id,
-                adminId = admin.Id
+                adminId = admin.Id,
+                webhookKey = plainWebhookKey
             });
         }
         catch
@@ -166,7 +176,7 @@ public class OrganizationsController : ControllerBase
     }
 
     /// <summary>
-    /// POST /api/orgs/webhook-key — Admin only. Generate or rotate a per-organization webhook API key.
+    /// POST /api/orgs/webhook-key — Admin only. Generate or rotate a per-organization webhook API key (shown once, stored as SHA-256 hash).
     /// </summary>
     [HttpPost("webhook-key")]
     public async Task<IActionResult> RotateWebhookKey()
@@ -178,14 +188,21 @@ public class OrganizationsController : ControllerBase
         var org = await _db.Organizations.FindAsync(orgId);
         if (org == null) return NotFound();
 
-        var newKey = "sraas_" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
-        org.WebhookKey = newKey;
+        var (plainKey, keyHash) = GenerateHashedWebhookKey();
+        org.WebhookKeyHash = keyHash;
         org.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync();
 
         await _audit.LogAsync(orgId, memberId, "org.webhook_key_rotated", "organization", orgId);
 
-        return Ok(new { webhookKey = newKey });
+        return Ok(new { webhookKey = plainKey });
+    }
+
+    private static (string PlainKey, string HashHex) GenerateHashedWebhookKey()
+    {
+        var plainKey = "sraas_" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        var hashBytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(plainKey));
+        return (plainKey, Convert.ToHexString(hashBytes).ToLowerInvariant());
     }
 
     private Guid GetCurrentOrgId()

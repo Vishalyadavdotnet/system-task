@@ -13,6 +13,8 @@ public class OrgMember
     public MemberRoleEnum Role { get; set; } = MemberRoleEnum.Member;
     public MemberStatusEnum Status { get; set; } = MemberStatusEnum.Active;
     public bool IsActive { get; set; } = true;
+    public int FailedLoginAttempts { get; set; } = 0;
+    public DateTime? LockedUntil { get; set; }
     public DateTime JoinedAt { get; set; } = DateTime.UtcNow;
     public DateTime? DeletedAt { get; set; }
 

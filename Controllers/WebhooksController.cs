@@ -457,30 +457,33 @@ public class WebhooksController : ControllerBase
         if (string.IsNullOrWhiteSpace(rawOrgSlug))
             return (null, BadRequest(new { message = "org_slug is required." }));
 
-        var slug = rawOrgSlug.Trim();
+        var slug = rawOrgSlug.Trim().ToLowerInvariant();
         var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == slug);
         if (org == null)
         {
-            _logger.LogWarning("❌ [WEBHOOK REJECTED] Unknown organization slug: '{OrgSlug}'", slug);
+            _logger.LogWarning("❌ [WEBHOOK REJECTED] Unknown organization slug.");
             return (null, NotFound(new { message = $"Organization '{slug}' not found." }));
         }
 
-        var expectedKey = !string.IsNullOrWhiteSpace(org.WebhookKey)
-            ? org.WebhookKey
-            : _config["Webhook:ApiKey"];
-
-        if (string.IsNullOrWhiteSpace(expectedKey))
+        if (string.IsNullOrWhiteSpace(org.WebhookKeyHash))
         {
-            _logger.LogError("❌ [WEBHOOK ERROR] No Webhook:ApiKey configured.");
-            return (null, StatusCode(StatusCodes.Status500InternalServerError, new { message = "Webhook authentication not configured." }));
+            _logger.LogWarning("❌ [WEBHOOK REJECTED] Per-organization webhook key has not been generated yet.");
+            return (null, Unauthorized(new { message = "Webhook key not configured for this organization." }));
         }
 
-        var providedHash = SHA256.HashData(Encoding.UTF8.GetBytes(apiKey));
-        var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(expectedKey));
-        if (!CryptographicOperations.FixedTimeEquals(providedHash, expectedHash))
+        try
         {
-            _logger.LogWarning("❌ [WEBHOOK REJECTED] Invalid API Key for org '{OrgSlug}'.", slug);
-            return (null, Unauthorized(new { message = "Invalid API Key" }));
+            var providedHash = SHA256.HashData(Encoding.UTF8.GetBytes(apiKey));
+            var storedHash = Convert.FromHexString(org.WebhookKeyHash);
+            if (providedHash.Length != storedHash.Length || !CryptographicOperations.FixedTimeEquals(providedHash, storedHash))
+            {
+                _logger.LogWarning("❌ [WEBHOOK REJECTED] Invalid API Key for org '{OrgSlug}'.", slug);
+                return (null, Unauthorized(new { message = "Invalid API Key" }));
+            }
+        }
+        catch (FormatException)
+        {
+            return (null, Unauthorized(new { message = "Invalid webhook key configuration." }));
         }
 
         return (org, null);

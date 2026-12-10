@@ -14,10 +14,25 @@ var builder = WebApplication.CreateBuilder(args);
 // ═══════════════════════════════════════════════════
 //  DATABASE
 // ═══════════════════════════════════════════════════
+var rawConnStr = builder.Configuration.GetConnectionString("DefaultConnection");
+if (!string.IsNullOrWhiteSpace(rawConnStr))
+{
+    var csb = new Npgsql.NpgsqlConnectionStringBuilder(rawConnStr);
+    var configuredCert = builder.Configuration["Database:RootCertificatePath"];
+    var defaultCert = Path.Combine(AppContext.BaseDirectory, "Certificates", "prod-ca-2021.crt");
+    var certPath = !string.IsNullOrWhiteSpace(configuredCert) ? configuredCert : defaultCert;
+    if (File.Exists(certPath))
+    {
+        csb.RootCertificate = certPath;
+        csb.SslMode = Npgsql.SslMode.VerifyFull;
+        rawConnStr = csb.ConnectionString;
+    }
+}
+
 builder.Services.AddDbContext<SraasDbContext>(options =>
 {
     options.UseNpgsql(
-        builder.Configuration.GetConnectionString("DefaultConnection"),
+        rawConnStr,
         npgsql =>
         {
             npgsql.MapEnum<AppTypeEnum>("app_type_enum");
@@ -59,6 +74,8 @@ builder.Services.Configure<IpRateLimitOptions>(options =>
 {
     options.EnableEndpointRateLimiting = true;
     options.StackBlockedRequests       = false;
+    options.RealIpHeader               = "";
+    options.ClientIdHeader             = "";
     options.GeneralRules               = new List<RateLimitRule>
     {
         new() { Endpoint = "POST:/api/auth/login",              Period = "5m",  Limit = 10  },
@@ -83,6 +100,7 @@ builder.Services.AddScoped<IStorageRetentionService, StorageRetentionService>();
 builder.Services.AddScoped<IPasswordService, PasswordService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddHostedService<RefreshTokenCleanupService>();
 
 // ═══════════════════════════════════════════════════
 //  OPENAPI (.NET 10 built-in) + Scalar
@@ -117,13 +135,10 @@ builder.Services.AddCors(options =>
     });
 });
 
-var webhookApiKey = builder.Configuration["Webhook:ApiKey"];
-if (string.IsNullOrWhiteSpace(webhookApiKey))
-    throw new InvalidOperationException("Webhook:ApiKey must be configured via environment variables or user-secrets.");
-
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = 1;
     options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
@@ -148,7 +163,18 @@ using (var scope = app.Services.CreateScope())
             CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_org_key ON devices(org_id, device_key);
             ALTER TABLE channels ADD COLUMN IF NOT EXISTS device_id uuid NULL REFERENCES devices(id) ON DELETE SET NULL;
             CREATE INDEX IF NOT EXISTS idx_channels_device ON channels(device_id);
-            ALTER TABLE organizations ADD COLUMN IF NOT EXISTS webhook_key text NULL;
+            ALTER TABLE organizations ADD COLUMN IF NOT EXISTS webhook_key_hash text NULL;
+            DO $$ BEGIN
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'organizations' AND column_name = 'webhook_key') THEN
+                    UPDATE organizations
+                    SET webhook_key_hash = encode(sha256(convert_to(webhook_key, 'UTF8')), 'hex')
+                    WHERE webhook_key IS NOT NULL AND webhook_key_hash IS NULL;
+                    ALTER TABLE organizations DROP COLUMN webhook_key;
+                END IF;
+            END $$;
+            ALTER TABLE org_members ADD COLUMN IF NOT EXISTS failed_login_attempts integer NOT NULL DEFAULT 0;
+            ALTER TABLE org_members ADD COLUMN IF NOT EXISTS locked_until timestamptz NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_org_members_org_lower_email ON org_members (org_id, lower(email));
         """);
     }
     catch (Exception ex)

@@ -41,6 +41,17 @@ public class MessagesController : ControllerBase
             if (!isMember) return Forbid();
         }
 
+        if (request.ReplyToId.HasValue)
+        {
+            var replyTargetValid = await _db.Messages.AnyAsync(m =>
+                m.Id == request.ReplyToId.Value &&
+                m.ChannelId == channelId &&
+                m.OrgId == orgId &&
+                !m.IsDeleted);
+            if (!replyTargetValid)
+                return BadRequest(new { message = "Reply target message does not belong to this channel." });
+        }
+
         var contentType = Enum.TryParse<ContentTypeEnum>(request.ContentType, true, out var ct)
             ? ct : ContentTypeEnum.Text;
 
@@ -97,10 +108,19 @@ public class MessagesController : ControllerBase
     [HttpPost("{id:guid}/reactions")]
     public async Task<IActionResult> AddReaction(Guid id, [FromBody] AddReactionRequest request)
     {
-        var (memberId, orgId, _) = GetCurrentUser();
+        var (memberId, orgId, role) = GetCurrentUser();
 
-        var message = await _db.Messages.FirstOrDefaultAsync(m => m.Id == id && m.OrgId == orgId);
+        var message = await _db.Messages
+            .Include(m => m.Channel)
+            .FirstOrDefaultAsync(m => m.Id == id && m.OrgId == orgId && !m.IsDeleted);
         if (message == null) return NotFound();
+
+        if (message.Channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
+        {
+            var isMember = await _db.ChannelMembers.AnyAsync(cm =>
+                cm.ChannelId == message.ChannelId && cm.OrgMemberId == memberId);
+            if (!isMember) return Forbid();
+        }
 
         // Check if already reacted with same emoji
         var exists = await _db.MessageReactions.AnyAsync(r =>

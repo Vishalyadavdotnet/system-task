@@ -47,7 +47,7 @@ public class SraasDbContext : DbContext
             entity.Property(e => e.Slug).HasColumnName("slug").IsRequired();
             entity.Property(e => e.SeatLimit).HasColumnName("seat_limit").HasDefaultValue(10);
             entity.Property(e => e.SeatsUsed).HasColumnName("seats_used").HasDefaultValue(0);
-            entity.Property(e => e.WebhookKey).HasColumnName("webhook_key");
+            entity.Property(e => e.WebhookKeyHash).HasColumnName("webhook_key_hash");
             entity.Property(e => e.Settings).HasColumnName("settings").HasColumnType("jsonb");
             entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
             entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("now()");
@@ -94,6 +94,8 @@ public class SraasDbContext : DbContext
             entity.Property(e => e.Role).HasColumnName("role").HasDefaultValue(MemberRoleEnum.Member);
             entity.Property(e => e.Status).HasColumnName("status").HasDefaultValue(MemberStatusEnum.Active);
             entity.Property(e => e.IsActive).HasColumnName("is_active").HasDefaultValue(true);
+            entity.Property(e => e.FailedLoginAttempts).HasColumnName("failed_login_attempts").HasDefaultValue(0);
+            entity.Property(e => e.LockedUntil).HasColumnName("locked_until");
             entity.Property(e => e.JoinedAt).HasColumnName("joined_at").HasDefaultValueSql("now()");
             entity.Property(e => e.DeletedAt).HasColumnName("deleted_at");
 
