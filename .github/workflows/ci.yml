@@ -1,0 +1,100 @@
+name: CI (Build, Test, Security & Coverage)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build, Test & Vulnerability Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore SRAAS.sln
+
+      - name: Build solution
+        run: dotnet build SRAAS.sln --no-restore --configuration Release
+
+      - name: Check vulnerable NuGet packages
+        run: |
+          OUTPUT=$(dotnet list SRAAS.sln package --vulnerable --include-transitive)
+          echo "$OUTPUT"
+          if echo "$OUTPUT" | grep -qE '^\s*>\s'; then
+            echo "::error::Vulnerable NuGet packages detected!"
+            exit 1
+          fi
+
+      - name: Run unit & Testcontainers integration tests with coverage
+        run: |
+          dotnet test SRAAS.Tests/SRAAS.Tests.csproj \
+            --no-build \
+            --configuration Release \
+            --collect:"XPlat Code Coverage" \
+            --results-directory ./TestResults \
+            --verbosity normal
+
+      - name: Summarize code coverage
+        if: always()
+        run: |
+          python3 - << 'EOF'
+          import glob, xml.etree.ElementTree as ET, os
+          files = glob.glob("./TestResults/**/coverage.cobertura.xml", recursive=True)
+          if not files:
+              print("No coverage report found.")
+              raise SystemExit(0)
+          tree = ET.parse(files[0])
+          root = tree.getroot()
+          line_rate = float(root.attrib.get("line-rate", 0)) * 100
+          branch_rate = float(root.attrib.get("branch-rate", 0)) * 100
+          print(f"Total Line Coverage: {line_rate:.2f}% | Branch Coverage: {branch_rate:.2f}%")
+          for pkg in root.findall("./packages/package"):
+              pname = pkg.attrib.get("name", "")
+              prate = float(pkg.attrib.get("line-rate", 0)) * 100
+              print(f"Package {pname}: {prate:.2f}% lines")
+              for cls in pkg.findall("./classes/class"):
+                  cname = cls.attrib.get("name", "")
+                  if ".Controllers." in cname or ".Services." in cname:
+                      crate = float(cls.attrib.get("line-rate", 0)) * 100
+                      print(f"  - {cname}: {crate:.2f}%")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a") as f:
+                  f.write(f"### Test Coverage\n- **Line coverage:** {line_rate:.2f}%\n- **Branch coverage:** {branch_rate:.2f}%\n")
+          EOF
+
+      - name: Upload test & coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: ./TestResults
+
+  secret-scan:
+    name: Secret Scanning (Gitleaks)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout full git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
