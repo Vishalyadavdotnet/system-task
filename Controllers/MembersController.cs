@@ -47,12 +47,10 @@ public class MembersController : ControllerBase
     /// DELETE /api/members/{memberId} — Admin only. Soft-delete a member and free a seat.
     /// </summary>
     [HttpDelete("{memberId:guid}")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> RemoveMember(Guid memberId)
     {
-        var (callerId, orgId, role) = GetCurrentUser();
-
-        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-            return Forbid();
+        var (callerId, orgId, _) = GetCurrentUser();
 
         var member = await _db.OrgMembers
             .Include(m => m.Organization)

@@ -77,7 +77,10 @@ builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationSc
         };
     });
 
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("AdminOnly", policy => policy.RequireRole("admin"));
+});
 
 // ═══════════════════════════════════════════════════
 //  RATE LIMITING
@@ -113,6 +116,7 @@ builder.Services.AddScoped<IStorageRetentionService, StorageRetentionService>();
 builder.Services.AddScoped<IPasswordService, PasswordService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IChannelAccessService, ChannelAccessService>();
 builder.Services.AddHostedService<RefreshTokenCleanupService>();
 
 // ═══════════════════════════════════════════════════

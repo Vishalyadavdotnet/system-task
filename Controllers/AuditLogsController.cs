@@ -22,13 +22,12 @@ public class AuditLogsController : ControllerBase
     /// GET /api/audit-logs — Admin only. View audit log (paginated).
     /// </summary>
     [HttpGet]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> GetAuditLogs(
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50)
     {
-        var (_, orgId, role) = GetCurrentUser();
-        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-            return Forbid();
+        var (_, orgId, _) = GetCurrentUser();
 
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);

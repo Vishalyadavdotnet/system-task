@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SRAAS.Api.Data;
 using SRAAS.Api.DTOs;
+using SRAAS.Api.Services;
 
 namespace SRAAS.Api.Controllers;
 
@@ -12,10 +13,12 @@ namespace SRAAS.Api.Controllers;
 public class AppsController : ControllerBase
 {
     private readonly SraasDbContext _db;
+    private readonly IChannelAccessService _channelAccess;
 
-    public AppsController(SraasDbContext db)
+    public AppsController(SraasDbContext db, IChannelAccessService channelAccess)
     {
         _db = db;
+        _channelAccess = channelAccess;
     }
 
     /// <summary>
@@ -44,14 +47,11 @@ public class AppsController : ControllerBase
     [HttpGet("{id:guid}/channels")]
     public async Task<IActionResult> ListChannels(Guid id, [FromQuery] Guid? deviceId = null)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
-        var isAdmin = string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase);
+        var (memberId, orgId, _) = GetCurrentUser();
+        var isAdmin = User.IsInRole("admin");
 
-        var rawChannels = await _db.Channels
-            .Where(c => c.AppId == id
-                && c.OrgId == orgId
-                && (!deviceId.HasValue || c.DeviceId == deviceId.Value)
-                && (isAdmin || !c.IsPrivate || _db.ChannelMembers.Any(cm => cm.ChannelId == c.Id && cm.OrgMemberId == memberId)))
+        var rawChannels = await _channelAccess
+            .QueryAccessibleChannels(id, orgId, memberId, isAdmin, deviceId)
             .Select(c => new
             {
                 c.Id,

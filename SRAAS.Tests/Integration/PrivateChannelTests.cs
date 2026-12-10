@@ -103,6 +103,7 @@ public class PrivateChannelTests
 
         // Non-member gets 403 Forbidden on ALL private channel endpoints
         Assert.Equal(HttpStatusCode.Forbidden, (await memberClient.GetAsync($"/api/channels/{privateChannel.Id}/messages")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await memberClient.GetAsync("/api/audit-logs")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await memberClient.PostAsJsonAsync($"/api/messages?channelId={privateChannel.Id}", new SendMessageRequest("Sneak"))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await memberClient.PostAsJsonAsync($"/api/messages/{privMsg.Id}/reactions", new AddReactionRequest("👀"))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await memberClient.GetAsync($"/api/files/{privAtt!.Id}/url")).StatusCode);

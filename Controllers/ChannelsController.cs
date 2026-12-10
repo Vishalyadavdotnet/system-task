@@ -16,11 +16,13 @@ public class ChannelsController : ControllerBase
 {
     private readonly SraasDbContext _db;
     private readonly IAuditService _audit;
+    private readonly IChannelAccessService _channelAccess;
 
-    public ChannelsController(SraasDbContext db, IAuditService audit)
+    public ChannelsController(SraasDbContext db, IAuditService audit, IChannelAccessService channelAccess)
     {
         _db = db;
         _audit = audit;
+        _channelAccess = channelAccess;
     }
 
     [HttpPost]
@@ -54,17 +56,15 @@ public class ChannelsController : ControllerBase
     [HttpGet("{channelId:guid}/messages")]
     public async Task<IActionResult> GetMessages(Guid channelId, [FromQuery] Guid? before = null, [FromQuery] int limit = 50)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
+        var (memberId, orgId, _) = GetCurrentUser();
         limit = Math.Clamp(limit, 1, 100);
 
-        var channel = await _db.Channels.FirstOrDefaultAsync(c => c.Id == channelId && c.OrgId == orgId);
-        if (channel == null) return NotFound(new { message = "Channel not found." });
-
-        if (channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-        {
-            var isMember = await _db.ChannelMembers.AnyAsync(cm => cm.ChannelId == channelId && cm.OrgMemberId == memberId);
-            if (!isMember) return Forbid();
-        }
+        var (access, _) = await _channelAccess.GetAuthorizedChannelAsync(
+            channelId, orgId, memberId, User.IsInRole("admin"));
+        if (access == ChannelAccessResult.NotFound)
+            return NotFound(new { message = "Channel not found." });
+        if (access == ChannelAccessResult.Forbidden)
+            return Forbid();
 
         var query = _db.Messages.Where(m => m.ChannelId == channelId && m.OrgId == orgId && !m.IsDeleted);
 

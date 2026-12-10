@@ -30,12 +30,10 @@ public class InvitesController : ControllerBase
     /// POST /api/invites/create — Admin only. Generate a new invite code.
     /// </summary>
     [HttpPost("create")]
-    [Authorize]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> CreateInvite([FromBody] CreateInviteRequest request)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
-        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-            return Forbid();
+        var (memberId, orgId, _) = GetCurrentUser();
 
         var org = await _db.Organizations.FindAsync(orgId);
         if (org == null) return NotFound();
@@ -74,12 +72,10 @@ public class InvitesController : ControllerBase
     /// GET /api/invites — Admin only. List all invites for the org.
     /// </summary>
     [HttpGet]
-    [Authorize]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> ListInvites()
     {
-        var (_, orgId, role) = GetCurrentUser();
-        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-            return Forbid();
+        var (_, orgId, _) = GetCurrentUser();
 
         var org = await _db.Organizations.FindAsync(orgId);
         if (org == null) return NotFound();
@@ -102,12 +98,10 @@ public class InvitesController : ControllerBase
     /// DELETE /api/invites/{id} — Admin only. Deactivate an invite.
     /// </summary>
     [HttpDelete("{id:guid}")]
-    [Authorize]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> DeactivateInvite(Guid id)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
-        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-            return Forbid();
+        var (memberId, orgId, _) = GetCurrentUser();
 
         var invite = await _db.OrgInvites
             .FirstOrDefaultAsync(i => i.Id == id && i.OrgId == orgId);

@@ -18,6 +18,7 @@ public class FilesController : ControllerBase
     private readonly IAuditService _audit;
     private readonly ISupabaseStorageService _storage;
     private readonly IStorageRetentionService _retention;
+    private readonly IChannelAccessService _channelAccess;
     private readonly ILogger<FilesController> _logger;
 
     // Allowed MIME types — validated server-side via magic bytes
@@ -35,12 +36,14 @@ public class FilesController : ControllerBase
         IAuditService audit,
         ISupabaseStorageService storage,
         IStorageRetentionService retention,
+        IChannelAccessService channelAccess,
         ILogger<FilesController> logger)
     {
         _db = db;
         _audit = audit;
         _storage = storage;
         _retention = retention;
+        _channelAccess = channelAccess;
         _logger = logger;
     }
 
@@ -51,7 +54,7 @@ public class FilesController : ControllerBase
     [HttpPost("upload")]
     public async Task<IActionResult> UploadFile(IFormFile file, [FromQuery] Guid messageId)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
+        var (memberId, orgId, _) = GetCurrentUser();
 
         if (file == null || file.Length == 0)
             return BadRequest(new { message = "Empty file." });
@@ -66,12 +69,8 @@ public class FilesController : ControllerBase
         if (targetMessage == null)
             return NotFound(new { message = "Target message not found in your organisation." });
 
-        if (targetMessage.Channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-        {
-            var isMember = await _db.ChannelMembers.AnyAsync(cm =>
-                cm.ChannelId == targetMessage.ChannelId && cm.OrgMemberId == memberId);
-            if (!isMember) return Forbid();
-        }
+        if (!await _channelAccess.CanAccessAsync(targetMessage.Channel, memberId, User.IsInRole("admin")))
+            return Forbid();
 
         // Read magic bytes for real MIME type detection
         using var stream = file.OpenReadStream();
@@ -130,7 +129,7 @@ public class FilesController : ControllerBase
     [HttpGet("{id:guid}/url")]
     public async Task<IActionResult> GetSignedUrl(Guid id)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
+        var (memberId, orgId, _) = GetCurrentUser();
 
         var attachment = await _db.MessageAttachments
             .Include(a => a.Message)
@@ -139,12 +138,8 @@ public class FilesController : ControllerBase
 
         if (attachment == null) return NotFound();
 
-        if (attachment.Message.Channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-        {
-            var isMember = await _db.ChannelMembers.AnyAsync(cm =>
-                cm.ChannelId == attachment.Message.ChannelId && cm.OrgMemberId == memberId);
-            if (!isMember) return Forbid();
-        }
+        if (!await _channelAccess.CanAccessAsync(attachment.Message.Channel, memberId, User.IsInRole("admin")))
+            return Forbid();
 
         var signedUrl = await _storage.CreateSignedUrlAsync(attachment.StorageKey, 900);
         if (string.IsNullOrWhiteSpace(signedUrl))
@@ -168,11 +163,10 @@ public class FilesController : ControllerBase
     /// POST /api/files/cleanup?mode=old|all — Bearer (Admin only). Prune oldest or empty org media.
     /// </summary>
     [HttpPost("cleanup")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> CleanupStorage([FromQuery] string mode = "old", CancellationToken ct = default)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
-        if (!string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase))
-            return Forbid();
+        var (memberId, orgId, _) = GetCurrentUser();
 
         var result = await _retention.CleanupOrgAsync(orgId, mode, ct);
         await _audit.LogAsync(orgId, memberId, "storage.cleanup",

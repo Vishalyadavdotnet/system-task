@@ -146,12 +146,10 @@ public class OrganizationsController : ControllerBase
     /// PUT /api/orgs/seat-limit — Admin only. Update the organization's seat limit.
     /// </summary>
     [HttpPut("seat-limit")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> UpdateSeatLimit([FromBody] UpdateSeatLimitRequest request)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
-
-        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-            return Forbid();
+        var (memberId, orgId, _) = GetCurrentUser();
 
         if (request.NewSeatLimit < 1 || request.NewSeatLimit > 500)
             return BadRequest(new { message = "Seat limit must be between 1 and 500." });
@@ -179,11 +177,10 @@ public class OrganizationsController : ControllerBase
     /// POST /api/orgs/webhook-key — Admin only. Generate or rotate a per-organization webhook API key (shown once, stored as SHA-256 hash).
     /// </summary>
     [HttpPost("webhook-key")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> RotateWebhookKey()
     {
-        var (memberId, orgId, role) = GetCurrentUser();
-        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-            return Forbid();
+        var (memberId, orgId, _) = GetCurrentUser();
 
         var org = await _db.Organizations.FindAsync(orgId);
         if (org == null) return NotFound();

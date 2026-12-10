@@ -16,11 +16,13 @@ public class MessagesController : ControllerBase
 {
     private readonly SraasDbContext _db;
     private readonly IAuditService _audit;
+    private readonly IChannelAccessService _channelAccess;
 
-    public MessagesController(SraasDbContext db, IAuditService audit)
+    public MessagesController(SraasDbContext db, IAuditService audit, IChannelAccessService channelAccess)
     {
         _db = db;
         _audit = audit;
+        _channelAccess = channelAccess;
     }
 
     /// <summary>
@@ -29,17 +31,14 @@ public class MessagesController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> SendMessage([FromQuery] Guid channelId, [FromBody] SendMessageRequest request)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
+        var (memberId, orgId, _) = GetCurrentUser();
 
-        var channel = await _db.Channels.FirstOrDefaultAsync(c => c.Id == channelId && c.OrgId == orgId);
-        if (channel == null)
+        var (access, _) = await _channelAccess.GetAuthorizedChannelAsync(
+            channelId, orgId, memberId, User.IsInRole("admin"));
+        if (access == ChannelAccessResult.NotFound)
             return NotFound(new { message = "Channel not found." });
-
-        if (channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-        {
-            var isMember = await _db.ChannelMembers.AnyAsync(cm => cm.ChannelId == channelId && cm.OrgMemberId == memberId);
-            if (!isMember) return Forbid();
-        }
+        if (access == ChannelAccessResult.Forbidden)
+            return Forbid();
 
         if (request.ReplyToId.HasValue)
         {
@@ -82,13 +81,13 @@ public class MessagesController : ControllerBase
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> DeleteMessage(Guid id)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
+        var (memberId, orgId, _) = GetCurrentUser();
 
         var message = await _db.Messages.FirstOrDefaultAsync(m => m.Id == id && m.OrgId == orgId);
         if (message == null) return NotFound();
 
         // Only sender or admin can delete
-        if (message.SenderId != memberId && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
+        if (message.SenderId != memberId && !User.IsInRole("admin"))
             return Forbid();
 
         message.IsDeleted = true;
@@ -108,19 +107,15 @@ public class MessagesController : ControllerBase
     [HttpPost("{id:guid}/reactions")]
     public async Task<IActionResult> AddReaction(Guid id, [FromBody] AddReactionRequest request)
     {
-        var (memberId, orgId, role) = GetCurrentUser();
+        var (memberId, orgId, _) = GetCurrentUser();
 
         var message = await _db.Messages
             .Include(m => m.Channel)
             .FirstOrDefaultAsync(m => m.Id == id && m.OrgId == orgId && !m.IsDeleted);
         if (message == null) return NotFound();
 
-        if (message.Channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
-        {
-            var isMember = await _db.ChannelMembers.AnyAsync(cm =>
-                cm.ChannelId == message.ChannelId && cm.OrgMemberId == memberId);
-            if (!isMember) return Forbid();
-        }
+        if (!await _channelAccess.CanAccessAsync(message.Channel, memberId, User.IsInRole("admin")))
+            return Forbid();
 
         // Check if already reacted with same emoji
         var exists = await _db.MessageReactions.AnyAsync(r =>
