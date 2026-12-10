@@ -5,6 +5,7 @@ using SRAAS.Api.Data;
 using SRAAS.Api.DTOs;
 using SRAAS.Api.Entities;
 using SRAAS.Api.Services;
+using System.IO.Compression;
 
 namespace SRAAS.Api.Controllers;
 
@@ -50,16 +51,40 @@ public class FilesController : ControllerBase
     [HttpPost("upload")]
     public async Task<IActionResult> UploadFile(IFormFile file, [FromQuery] Guid messageId)
     {
-        var (memberId, orgId, _) = GetCurrentUser();
+        var (memberId, orgId, role) = GetCurrentUser();
+
+        if (file == null || file.Length == 0)
+            return BadRequest(new { message = "Empty file." });
 
         if (file.Length > MaxFileSizeKb * 1024)
             return BadRequest(new { message = "File too large. Maximum is 10 MB." });
+
+        // Verify target message belongs to this org (and user has channel access if private)
+        var targetMessage = await _db.Messages
+            .Include(m => m.Channel)
+            .FirstOrDefaultAsync(m => m.Id == messageId && m.OrgId == orgId && !m.IsDeleted);
+        if (targetMessage == null)
+            return NotFound(new { message = "Target message not found in your organisation." });
+
+        if (targetMessage.Channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
+        {
+            var isMember = await _db.ChannelMembers.AnyAsync(cm =>
+                cm.ChannelId == targetMessage.ChannelId && cm.OrgMemberId == memberId);
+            if (!isMember) return Forbid();
+        }
 
         // Read magic bytes for real MIME type detection
         using var stream = file.OpenReadStream();
         var buffer = new byte[12];
         var readLen = await stream.ReadAsync(buffer, 0, Math.Min(12, (int)file.Length));
         var detectedMime = DetectMimeFromBytes(buffer.AsSpan(0, readLen).ToArray());
+
+        if (detectedMime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        {
+            stream.Position = 0;
+            if (!IsValidDocxArchive(stream))
+                detectedMime = "application/octet-stream";
+        }
 
         if (!AllowedMimeTypes.Contains(detectedMime))
             return BadRequest(new { message = $"File type '{detectedMime}' not allowed." });
@@ -68,7 +93,7 @@ public class FilesController : ControllerBase
         await _retention.EnsureCapacityAsync(incomingKb);
 
         stream.Position = 0;
-        var ext = GetExtensionForMime(detectedMime, file.FileName);
+        var ext = GetExtensionForMime(detectedMime);
         var storageKey = $"{orgId}/attachments/{Guid.NewGuid()}{ext}";
 
         var (uploaded, uploadError) = await _storage.UploadAsync(storageKey, stream, detectedMime);
@@ -178,31 +203,52 @@ public class FilesController : ControllerBase
         if (bytes.Length >= 4 && bytes[0] == 0x25 && bytes[1] == 0x50 && bytes[2] == 0x44 && bytes[3] == 0x46)
             return "application/pdf";
 
-        // WEBP: 52 49 46 46 ... 57 45 42 50
-        if (bytes.Length >= 4 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46)
+        // WEBP: 52 49 46 46 ... 57 45 42 50 ("RIFF" .... "WEBP")
+        if (bytes.Length >= 12 &&
+            bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
+            bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50)
             return "image/webp";
 
-        // DOCX (ZIP-based): 50 4B 03 04
+        // DOCX (ZIP-based — verified with IsValidDocxArchive)
         if (bytes.Length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04)
             return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
         return "application/octet-stream";
     }
 
-    private static string GetExtensionForMime(string mime, string originalFileName)
+    private static bool IsValidDocxArchive(Stream stream)
     {
-        var ext = Path.GetExtension(originalFileName);
-        if (!string.IsNullOrWhiteSpace(ext) && ext.Length <= 8) return ext.ToLowerInvariant();
-        return mime switch
+        try
         {
-            "image/jpeg" => ".jpg",
-            "image/png" => ".png",
-            "image/gif" => ".gif",
-            "image/webp" => ".webp",
-            "application/pdf" => ".pdf",
-            _ => ".bin"
-        };
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+            bool hasContentTypes = false;
+            bool hasWordFolder = false;
+            foreach (var entry in zip.Entries)
+            {
+                if (string.Equals(entry.FullName, "[Content_Types].xml", StringComparison.OrdinalIgnoreCase))
+                    hasContentTypes = true;
+                if (entry.FullName.StartsWith("word/", StringComparison.OrdinalIgnoreCase))
+                    hasWordFolder = true;
+                if (hasContentTypes && hasWordFolder) return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
+
+    private static string GetExtensionForMime(string mime) => mime switch
+    {
+        "image/jpeg" => ".jpg",
+        "image/png" => ".png",
+        "image/gif" => ".gif",
+        "image/webp" => ".webp",
+        "application/pdf" => ".pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => ".docx",
+        _ => ".bin"
+    };
 
     private Guid GetCurrentOrgId() => Guid.Parse(User.FindFirst("org_id")?.Value!);
 

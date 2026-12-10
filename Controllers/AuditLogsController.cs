@@ -30,6 +30,7 @@ public class AuditLogsController : ControllerBase
         if (role != "admin")
             return Forbid();
 
+        page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
         var skip = (page - 1) * pageSize;
 

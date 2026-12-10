@@ -21,6 +21,9 @@ public interface IAuthService
 
 public class AuthService : IAuthService
 {
+    private static readonly Lazy<string> _dummyHash =
+        new(() => Isopoh.Cryptography.Argon2.Argon2.Hash("sraas_constant_timing_dummy_pad"));
+
     private readonly SraasDbContext _db;
     private readonly IPasswordService _passwordService;
     private readonly IAuditService _audit;
@@ -47,14 +50,16 @@ public class AuthService : IAuthService
                 m.Organization.Slug == request.OrgSlug &&
                 m.IsActive);
 
-        if (member == null || !_passwordService.Verify(request.Password, member.PasswordHash))
+        // Constant-time Argon2 check even when member is null (prevents user enumeration via timing)
+        var hashToVerify = member?.PasswordHash ?? _dummyHash.Value;
+        var passwordValid = _passwordService.Verify(request.Password, hashToVerify);
+
+        if (member == null || !passwordValid)
         {
-            // Log failed attempt if org exists
             var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == request.OrgSlug);
             if (org != null)
             {
-                await _audit.LogAsync(org.Id, null, "auth.login_failed",
-                    metadata: new { email = request.Email });
+                await _audit.LogAsync(org.Id, null, "auth.login_failed");
             }
             return null;
         }
@@ -82,20 +87,38 @@ public class AuthService : IAuthService
     {
         var tokenHash = ComputeSha256(rawRefreshToken);
 
+        using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+
         var stored = await _db.RefreshTokens
             .Include(t => t.Member)
-            .FirstOrDefaultAsync(t =>
-                t.TokenHash == tokenHash &&
-                !t.IsRevoked &&
-                t.ExpiresAt > DateTime.UtcNow);
+            .FirstOrDefaultAsync(t => t.TokenHash == tokenHash);
 
         if (stored == null)
+        {
+            await tx.RollbackAsync();
             return null;
+        }
 
-        // Rotate — delete old, issue new
-        using var tx = await _db.Database.BeginTransactionAsync();
+        // Reuse detection: if an already-revoked token is replayed, revoke the entire token family
+        if (stored.IsRevoked)
+        {
+            await _db.RefreshTokens
+                .Where(t => t.MemberId == stored.MemberId && !t.IsRevoked)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.IsRevoked, true));
+            await tx.CommitAsync();
+            await _audit.LogAsync(stored.OrgId, stored.MemberId, "auth.refresh_reuse_detected",
+                targetType: "member", targetId: stored.MemberId);
+            return null;
+        }
 
-        _db.RefreshTokens.Remove(stored);
+        if (stored.ExpiresAt <= DateTime.UtcNow || !stored.Member.IsActive)
+        {
+            await tx.RollbackAsync();
+            return null;
+        }
+
+        // Rotate: mark old token revoked (retain for reuse detection) and issue a new one
+        stored.IsRevoked = true;
 
         var newRawToken = GenerateSecureToken();
         _db.RefreshTokens.Add(new RefreshToken

@@ -130,26 +130,31 @@ public class InvitesController : ControllerBase
     [HttpPost("join")]
     public async Task<IActionResult> JoinOrg([FromBody] JoinRequest request)
     {
-        // Validate invite
-        var invite = await _db.OrgInvites
-            .Include(i => i.Organization)
-            .FirstOrDefaultAsync(i =>
-                i.InviteCode == request.InviteCode &&
-                i.Organization.Slug == request.OrgSlug &&
-                i.IsActive &&
-                i.ExpiresAt > DateTime.UtcNow);
-
-        if (invite == null)
-            return BadRequest(new { message = "Invalid or expired invite link." });
-
-        if (invite.UsedCount >= invite.MaxUses)
-            return BadRequest(new { message = "This invite link has reached its limit." });
-
-        // Begin transaction — prevent race conditions on seat count
-        using var tx = await _db.Database.BeginTransactionAsync();
+        // Begin SERIALIZABLE transaction before reading invite/member counts to prevent race conditions
+        using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
 
         try
         {
+            var invite = await _db.OrgInvites
+                .Include(i => i.Organization)
+                .FirstOrDefaultAsync(i =>
+                    i.InviteCode == request.InviteCode &&
+                    i.Organization.Slug == request.OrgSlug &&
+                    i.IsActive &&
+                    i.ExpiresAt > DateTime.UtcNow);
+
+            if (invite == null)
+            {
+                await tx.RollbackAsync();
+                return BadRequest(new { message = "Invalid or expired invite link." });
+            }
+
+            if (invite.UsedCount >= invite.MaxUses)
+            {
+                await tx.RollbackAsync();
+                return BadRequest(new { message = "This invite link has reached its limit." });
+            }
+
             // Actual DB count — do not trust cached seats_used alone
             var actualCount = await _db.OrgMembers
                 .CountAsync(m => m.OrgId == invite.OrgId && m.IsActive);

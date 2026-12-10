@@ -1,12 +1,20 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace SRAAS.Api.DTOs;
 
 // ═══════════════════════════════════════════════════
 //  AUTH DTOs
 // ═══════════════════════════════════════════════════
 
-public record LoginRequest(string Email, string Password, string OrgSlug);
+public record LoginRequest(
+    [property: Required, EmailAddress, MaxLength(255)] string Email,
+    [property: Required, MinLength(6), MaxLength(128)] string Password,
+    [property: Required, MaxLength(100)] string OrgSlug
+);
 
-public record RefreshRequest(string RefreshToken);
+public record RefreshRequest(
+    [property: Required, MinLength(10), MaxLength(512)] string RefreshToken
+);
 
 public record AuthMemberDto(Guid Id, string Email, string Name, string Role);
 
@@ -16,9 +24,19 @@ public record AuthResponse(string AccessToken, string RefreshToken, AuthMemberDt
 //  INVITE DTOs
 // ═══════════════════════════════════════════════════
 
-public record CreateInviteRequest(int MaxUses = 1, int ExpiryDays = 7, string InviteType = "multi");
+public record CreateInviteRequest(
+    [property: Range(1, 500)] int MaxUses = 1,
+    [property: Range(1, 365)] int ExpiryDays = 7,
+    [property: MaxLength(20)] string InviteType = "multi"
+);
 
-public record JoinRequest(string InviteCode, string OrgSlug, string Name, string Email, string Password);
+public record JoinRequest(
+    [property: Required, MaxLength(64)] string InviteCode,
+    [property: Required, MaxLength(100)] string OrgSlug,
+    [property: Required, MinLength(2), MaxLength(100)] string Name,
+    [property: Required, EmailAddress, MaxLength(255)] string Email,
+    [property: Required, MinLength(8), MaxLength(128)] string Password
+);
 
 public record InviteResponse(
     Guid Id,
@@ -45,14 +63,16 @@ public record OrgResponse(
     DateTime CreatedAt
 );
 
-public record UpdateSeatLimitRequest(int NewSeatLimit);
+public record UpdateSeatLimitRequest(
+    [property: Range(1, 500)] int NewSeatLimit
+);
 
 public record RegisterOrgRequest(
-    string OrgName,
-    string OrgSlug,
-    string AdminName,
-    string AdminEmail,
-    string AdminPassword
+    [property: Required, MinLength(2), MaxLength(120)] string OrgName,
+    [property: Required, MinLength(2), MaxLength(100), RegularExpression("^[a-z0-9-]+$", ErrorMessage = "Slug must be lowercase alphanumeric with hyphens.")] string OrgSlug,
+    [property: Required, MinLength(2), MaxLength(100)] string AdminName,
+    [property: Required, EmailAddress, MaxLength(255)] string AdminEmail,
+    [property: Required, MinLength(8), MaxLength(128)] string AdminPassword
 );
 
 // ═══════════════════════════════════════════════════
@@ -85,7 +105,12 @@ public record AppResponse(
 //  CHANNEL DTOs
 // ═══════════════════════════════════════════════════
 
-public record CreateChannelRequest(Guid AppId, string Name, string ChannelType = "general", bool IsPrivate = false);
+public record CreateChannelRequest(
+    [property: Required] Guid AppId,
+    [property: Required, MinLength(1), MaxLength(120)] string Name,
+    [property: MaxLength(30)] string ChannelType = "general",
+    bool IsPrivate = false
+);
 
 public record ChannelResponse(
     Guid Id,
@@ -102,7 +127,11 @@ public record ChannelResponse(
 //  MESSAGE DTOs
 // ═══════════════════════════════════════════════════
 
-public record SendMessageRequest(string Content, string ContentType = "text", Guid? ReplyToId = null);
+public record SendMessageRequest(
+    [property: Required, MinLength(1), MaxLength(8000)] string Content,
+    [property: MaxLength(30)] string ContentType = "text",
+    Guid? ReplyToId = null
+);
 
 public record MessageResponse(
     Guid Id,
@@ -129,7 +158,9 @@ public record ReactionResponse(Guid Id, string Emoji, Guid OrgMemberId, string? 
 //  REACTION DTOs
 // ═══════════════════════════════════════════════════
 
-public record AddReactionRequest(string Emoji);
+public record AddReactionRequest(
+    [property: Required, MinLength(1), MaxLength(32)] string Emoji
+);
 
 // ═══════════════════════════════════════════════════
 //  AUDIT LOG DTOs
