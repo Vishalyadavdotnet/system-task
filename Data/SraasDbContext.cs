@@ -47,6 +47,7 @@ public class SraasDbContext : DbContext
             entity.Property(e => e.Slug).HasColumnName("slug").IsRequired();
             entity.Property(e => e.SeatLimit).HasColumnName("seat_limit").HasDefaultValue(10);
             entity.Property(e => e.SeatsUsed).HasColumnName("seats_used").HasDefaultValue(0);
+            entity.Property(e => e.WebhookKey).HasColumnName("webhook_key");
             entity.Property(e => e.Settings).HasColumnName("settings").HasColumnType("jsonb");
             entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("now()");
             entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("now()");

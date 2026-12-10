@@ -1,5 +1,6 @@
 using AspNetCoreRateLimit;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Scalar.AspNetCore;
@@ -61,11 +62,13 @@ builder.Services.Configure<IpRateLimitOptions>(options =>
     options.GeneralRules               = new List<RateLimitRule>
     {
         new() { Endpoint = "POST:/api/auth/login",              Period = "5m",  Limit = 10  },
+        new() { Endpoint = "POST:/api/orgs/register",           Period = "10m", Limit = 3   },
         new() { Endpoint = "POST:/api/invites/join",            Period = "10m", Limit = 5   },
         new() { Endpoint = "POST:/api/messages",                Period = "1m",  Limit = 60  },
         new() { Endpoint = "POST:/api/files/upload",            Period = "1m",  Limit = 10  },
         new() { Endpoint = "POST:/api/webhooks/whatsapp/sync",  Period = "1m",  Limit = 120 },
-        new() { Endpoint = "POST:/api/webhooks/whatsapp/media", Period = "1m",  Limit = 60  }
+        new() { Endpoint = "POST:/api/webhooks/whatsapp/media", Period = "1m",  Limit = 60  },
+        new() { Endpoint = "GET:/api/app/latest.apk",           Period = "1m",  Limit = 10  }
     };
 });
 builder.Services.AddInMemoryRateLimiting();
@@ -115,6 +118,17 @@ builder.Services.AddCors(options =>
     });
 });
 
+var webhookApiKey = builder.Configuration["Webhook:ApiKey"];
+if (string.IsNullOrWhiteSpace(webhookApiKey))
+    throw new InvalidOperationException("Webhook:ApiKey must be configured via environment variables or user-secrets.");
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 var app = builder.Build();
 
 // Ensure additive multi-device schema exists without manual migration friction
@@ -135,6 +149,7 @@ using (var scope = app.Services.CreateScope())
             CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_org_key ON devices(org_id, device_key);
             ALTER TABLE channels ADD COLUMN IF NOT EXISTS device_id uuid NULL REFERENCES devices(id) ON DELETE SET NULL;
             CREATE INDEX IF NOT EXISTS idx_channels_device ON channels(device_id);
+            ALTER TABLE organizations ADD COLUMN IF NOT EXISTS webhook_key text NULL;
         """);
     }
     catch (Exception ex)
@@ -165,6 +180,7 @@ if (app.Environment.IsDevelopment())
     });
 }
 
+app.UseForwardedHeaders();
 app.UseHttpsRedirection();
 app.UseIpRateLimiting();
 app.UseCors("AllowFrontend");

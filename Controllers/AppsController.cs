@@ -44,10 +44,14 @@ public class AppsController : ControllerBase
     [HttpGet("{id:guid}/channels")]
     public async Task<IActionResult> ListChannels(Guid id, [FromQuery] Guid? deviceId = null)
     {
-        var orgId = GetCurrentOrgId();
+        var (memberId, orgId, role) = GetCurrentUser();
+        var isAdmin = string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase);
 
         var rawChannels = await _db.Channels
-            .Where(c => c.AppId == id && c.OrgId == orgId && (!deviceId.HasValue || c.DeviceId == deviceId.Value))
+            .Where(c => c.AppId == id
+                && c.OrgId == orgId
+                && (!deviceId.HasValue || c.DeviceId == deviceId.Value)
+                && (isAdmin || !c.IsPrivate || _db.ChannelMembers.Any(cm => cm.ChannelId == c.Id && cm.OrgMemberId == memberId)))
             .Select(c => new
             {
                 c.Id,
@@ -92,5 +96,13 @@ public class AppsController : ControllerBase
     private Guid GetCurrentOrgId()
     {
         return Guid.Parse(User.FindFirst("org_id")?.Value!);
+    }
+
+    private (Guid memberId, Guid orgId, string role) GetCurrentUser()
+    {
+        var memberId = Guid.Parse(User.FindFirst("sub")?.Value!);
+        var orgId = Guid.Parse(User.FindFirst("org_id")?.Value!);
+        var role = User.FindFirst("role")?.Value ?? "member";
+        return (memberId, orgId, role);
     }
 }

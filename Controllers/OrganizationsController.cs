@@ -35,7 +35,7 @@ public class OrganizationsController : ControllerBase
     [AllowAnonymous]
     public async Task<IActionResult> RegisterOrg([FromBody] RegisterOrgRequest request, [FromHeader(Name = "x-setup-key")] string? setupKey = null)
     {
-        var allowPublic = _config.GetValue<bool?>("Security:AllowPublicRegister") ?? true;
+        var allowPublic = _config.GetValue<bool?>("Security:AllowPublicRegister") ?? false;
         if (!allowPublic)
         {
             var expectedSetupKey = _config["Security:SetupKey"];
@@ -140,11 +140,17 @@ public class OrganizationsController : ControllerBase
     {
         var (memberId, orgId, role) = GetCurrentUser();
 
-        if (role != "admin")
+        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
             return Forbid();
+
+        if (request.NewSeatLimit < 1 || request.NewSeatLimit > 500)
+            return BadRequest(new { message = "Seat limit must be between 1 and 500." });
 
         var org = await _db.Organizations.FindAsync(orgId);
         if (org == null) return NotFound();
+
+        if (request.NewSeatLimit < org.SeatsUsed)
+            return BadRequest(new { message = $"Seat limit cannot be less than active seats used ({org.SeatsUsed})." });
 
         var oldLimit = org.SeatLimit;
         org.SeatLimit = request.NewSeatLimit;
@@ -157,6 +163,29 @@ public class OrganizationsController : ControllerBase
             metadata: new { oldLimit, newLimit = request.NewSeatLimit });
 
         return Ok(new { message = "Seat limit updated.", newSeatLimit = request.NewSeatLimit });
+    }
+
+    /// <summary>
+    /// POST /api/orgs/webhook-key — Admin only. Generate or rotate a per-organization webhook API key.
+    /// </summary>
+    [HttpPost("webhook-key")]
+    public async Task<IActionResult> RotateWebhookKey()
+    {
+        var (memberId, orgId, role) = GetCurrentUser();
+        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
+            return Forbid();
+
+        var org = await _db.Organizations.FindAsync(orgId);
+        if (org == null) return NotFound();
+
+        var newKey = "sraas_" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        org.WebhookKey = newKey;
+        org.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+
+        await _audit.LogAsync(orgId, memberId, "org.webhook_key_rotated", "organization", orgId);
+
+        return Ok(new { webhookKey = newKey });
     }
 
     private Guid GetCurrentOrgId()

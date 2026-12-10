@@ -9,6 +9,7 @@ public class Organization
     public string Slug { get; set; } = null!;
     public int SeatLimit { get; set; } = 10;
     public int SeatsUsed { get; set; } = 0;
+    public string? WebhookKey { get; set; }
     public JsonDocument? Settings { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

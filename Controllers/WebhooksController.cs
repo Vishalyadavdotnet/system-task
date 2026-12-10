@@ -7,6 +7,8 @@ using SRAAS.Api.Entities;
 using SRAAS.Api.Enums;
 using SRAAS.Api.Services;
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -109,29 +111,16 @@ public class WebhooksController : ControllerBase
         _logger.LogInformation("==============================================");
         _logger.LogInformation("🔥 [WEBHOOK HIT] Request received at whatsapp/sync");
 
-        var expectedKey = _config["Webhook:ApiKey"] ?? "SRAAS_SECRET_WEBHOOK_KEY_123";
-        if (string.IsNullOrEmpty(apiKey) || apiKey != expectedKey)
-        {
-            _logger.LogWarning("❌ [WEBHOOK REJECTED] Invalid API Key provided.");
-            return Unauthorized(new { message = "Invalid API Key" });
-        }
-
         if (request.Messages == null || !request.Messages.Any())
         {
             _logger.LogInformation("⚠️ [WEBHOOK INFO] Payload received, but no messages to sync.");
             return Ok(new { message = "No messages to sync." });
         }
 
-        _logger.LogInformation("✅ [WEBHOOK ACCEPTED] Received {Count} messages. OrgSlug: {OrgSlug}", request.Messages.Count, request.OrgSlug);
+        var (org, authError) = await ResolveAndAuthorizeOrgAsync(request.OrgSlug, apiKey);
+        if (authError != null) return authError;
 
-        // Strict Organization resolution (no fallback to another tenant)
-        var orgSlug = string.IsNullOrWhiteSpace(request.OrgSlug) ? "new-startup" : request.OrgSlug.Trim();
-        var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == orgSlug);
-        if (org == null)
-        {
-            _logger.LogWarning("❌ [WEBHOOK REJECTED] Unknown organization slug: '{OrgSlug}'", orgSlug);
-            return NotFound(new { message = $"Organization '{orgSlug}' not found." });
-        }
+        _logger.LogInformation("✅ [WEBHOOK ACCEPTED] Received {Count} messages. OrgSlug: {OrgSlug}", request.Messages.Count, org!.Slug);
 
         // Find or create the App + process messages under per-org lock to prevent race-condition duplicates
         var orgLock = _orgSyncLocks.GetOrAdd(org.Id, _ => new SemaphoreSlim(1, 1));
@@ -327,9 +316,8 @@ public class WebhooksController : ControllerBase
         _logger.LogInformation("📸 [MEDIA WEBHOOK HIT] File: '{File}' ({Len} bytes) | Chat: '{Chat}' | Outgoing: {Out}",
             file?.FileName, file?.Length ?? 0, chatName, isOutgoing);
 
-        var expectedKey = _config["Webhook:ApiKey"] ?? "SRAAS_SECRET_WEBHOOK_KEY_123";
-        if (string.IsNullOrEmpty(apiKey) || apiKey != expectedKey)
-            return Unauthorized(new { message = "Invalid API Key" });
+        var (org, authError) = await ResolveAndAuthorizeOrgAsync(orgSlug, apiKey);
+        if (authError != null) return authError;
 
         if (file == null || file.Length == 0)
             return BadRequest(new { message = "Empty file." });
@@ -343,11 +331,6 @@ public class WebhooksController : ControllerBase
         var mime = DetectMediaMime(magic.AsSpan(0, readLen).ToArray());
         if (!AllowedMediaMimes.Contains(mime))
             return BadRequest(new { message = $"Unsupported media type '{mime}'." });
-
-        var slug = string.IsNullOrWhiteSpace(orgSlug) ? "new-startup" : orgSlug.Trim();
-        var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == slug);
-        if (org == null)
-            return NotFound(new { message = $"Organization '{slug}' not found." });
 
         var normalizedChat = string.IsNullOrWhiteSpace(chatName) ? "Unknown" : chatName.Trim();
         var normalizedSender = string.IsNullOrWhiteSpace(senderName)
@@ -461,6 +444,46 @@ public class WebhooksController : ControllerBase
         {
             orgLock.Release();
         }
+    }
+
+    private async Task<(Organization? Org, IActionResult? Error)> ResolveAndAuthorizeOrgAsync(string? rawOrgSlug, string? apiKey)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            _logger.LogWarning("❌ [WEBHOOK REJECTED] Missing API Key.");
+            return (null, Unauthorized(new { message = "API Key is required." }));
+        }
+
+        if (string.IsNullOrWhiteSpace(rawOrgSlug))
+            return (null, BadRequest(new { message = "org_slug is required." }));
+
+        var slug = rawOrgSlug.Trim();
+        var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == slug);
+        if (org == null)
+        {
+            _logger.LogWarning("❌ [WEBHOOK REJECTED] Unknown organization slug: '{OrgSlug}'", slug);
+            return (null, NotFound(new { message = $"Organization '{slug}' not found." }));
+        }
+
+        var expectedKey = !string.IsNullOrWhiteSpace(org.WebhookKey)
+            ? org.WebhookKey
+            : _config["Webhook:ApiKey"];
+
+        if (string.IsNullOrWhiteSpace(expectedKey))
+        {
+            _logger.LogError("❌ [WEBHOOK ERROR] No Webhook:ApiKey configured.");
+            return (null, StatusCode(StatusCodes.Status500InternalServerError, new { message = "Webhook authentication not configured." }));
+        }
+
+        var providedHash = SHA256.HashData(Encoding.UTF8.GetBytes(apiKey));
+        var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(expectedKey));
+        if (!CryptographicOperations.FixedTimeEquals(providedHash, expectedHash))
+        {
+            _logger.LogWarning("❌ [WEBHOOK REJECTED] Invalid API Key for org '{OrgSlug}'.", slug);
+            return (null, Unauthorized(new { message = "Invalid API Key" }));
+        }
+
+        return (org, null);
     }
 
     private async Task<Guid?> ResolveOrUpsertDeviceAsync(Guid orgId, string? rawDeviceKey, string? rawDeviceName)

@@ -29,11 +29,17 @@ public class MessagesController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> SendMessage([FromQuery] Guid channelId, [FromBody] SendMessageRequest request)
     {
-        var (memberId, orgId, _) = GetCurrentUser();
+        var (memberId, orgId, role) = GetCurrentUser();
 
         var channel = await _db.Channels.FirstOrDefaultAsync(c => c.Id == channelId && c.OrgId == orgId);
         if (channel == null)
             return NotFound(new { message = "Channel not found." });
+
+        if (channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
+        {
+            var isMember = await _db.ChannelMembers.AnyAsync(cm => cm.ChannelId == channelId && cm.OrgMemberId == memberId);
+            if (!isMember) return Forbid();
+        }
 
         var contentType = Enum.TryParse<ContentTypeEnum>(request.ContentType, true, out var ct)
             ? ct : ContentTypeEnum.Text;

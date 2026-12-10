@@ -54,8 +54,17 @@ public class ChannelsController : ControllerBase
     [HttpGet("{channelId:guid}/messages")]
     public async Task<IActionResult> GetMessages(Guid channelId, [FromQuery] Guid? before = null, [FromQuery] int limit = 50)
     {
-        var orgId = GetCurrentOrgId();
+        var (memberId, orgId, role) = GetCurrentUser();
         limit = Math.Clamp(limit, 1, 100);
+
+        var channel = await _db.Channels.FirstOrDefaultAsync(c => c.Id == channelId && c.OrgId == orgId);
+        if (channel == null) return NotFound(new { message = "Channel not found." });
+
+        if (channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
+        {
+            var isMember = await _db.ChannelMembers.AnyAsync(cm => cm.ChannelId == channelId && cm.OrgMemberId == memberId);
+            if (!isMember) return Forbid();
+        }
 
         var query = _db.Messages.Where(m => m.ChannelId == channelId && m.OrgId == orgId && !m.IsDeleted);
 

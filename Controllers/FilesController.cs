@@ -105,12 +105,21 @@ public class FilesController : ControllerBase
     [HttpGet("{id:guid}/url")]
     public async Task<IActionResult> GetSignedUrl(Guid id)
     {
-        var orgId = GetCurrentOrgId();
+        var (memberId, orgId, role) = GetCurrentUser();
 
         var attachment = await _db.MessageAttachments
+            .Include(a => a.Message)
+            .ThenInclude(m => m.Channel)
             .FirstOrDefaultAsync(a => a.Id == id && a.OrgId == orgId);
 
         if (attachment == null) return NotFound();
+
+        if (attachment.Message.Channel.IsPrivate && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
+        {
+            var isMember = await _db.ChannelMembers.AnyAsync(cm =>
+                cm.ChannelId == attachment.Message.ChannelId && cm.OrgMemberId == memberId);
+            if (!isMember) return Forbid();
+        }
 
         var signedUrl = await _storage.CreateSignedUrlAsync(attachment.StorageKey, 900);
         if (string.IsNullOrWhiteSpace(signedUrl))
