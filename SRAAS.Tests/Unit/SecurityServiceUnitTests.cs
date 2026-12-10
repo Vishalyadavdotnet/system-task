@@ -125,5 +125,6 @@ public class SecurityServiceUnitTests
             .ToList();
         Assert.Equal(6, createTypeLines.Count);
         Assert.DoesNotContain("CREATE SCHEMA", script);
+        Assert.False(db.Database.HasPendingModelChanges());
     }
 }

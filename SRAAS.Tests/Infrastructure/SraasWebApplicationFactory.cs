@@ -50,12 +50,7 @@ public class SraasWebApplicationFactory : WebApplicationFactory<Program>, IAsync
 
         await using var db = new SraasDbContext(optionsBuilder.Options);
         await db.Database.EnsureDeletedAsync();
-        await db.Database.EnsureCreatedAsync();
-
-        await db.Database.ExecuteSqlRawAsync("""
-            CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_org_members_org_lower_email ON org_members (org_id, lower(email));
-        """);
+        await db.Database.MigrateAsync();
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)

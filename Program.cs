@@ -158,43 +158,13 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 
 var app = builder.Build();
 
-// Ensure additive multi-device schema exists without manual migration friction
-using (var scope = app.Services.CreateScope())
+// Explicit migration runner for deploy pipelines (`dotnet SRAAS.Api.dll --migrate`)
+if (args.Contains("--migrate"))
 {
-    try
-    {
-        var db = scope.ServiceProvider.GetRequiredService<SraasDbContext>();
-        await db.Database.ExecuteSqlRawAsync("""
-            CREATE TABLE IF NOT EXISTS devices (
-                id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-                org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-                device_key text NOT NULL,
-                device_name text NOT NULL,
-                last_seen_at timestamptz NOT NULL DEFAULT now(),
-                created_at timestamptz NOT NULL DEFAULT now()
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_org_key ON devices(org_id, device_key);
-            ALTER TABLE channels ADD COLUMN IF NOT EXISTS device_id uuid NULL REFERENCES devices(id) ON DELETE SET NULL;
-            CREATE INDEX IF NOT EXISTS idx_channels_device ON channels(device_id);
-            ALTER TABLE organizations ADD COLUMN IF NOT EXISTS webhook_key_hash text NULL;
-            DO $$ BEGIN
-                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'organizations' AND column_name = 'webhook_key') THEN
-                    UPDATE organizations
-                    SET webhook_key_hash = encode(sha256(convert_to(webhook_key, 'UTF8')), 'hex')
-                    WHERE webhook_key IS NOT NULL AND webhook_key_hash IS NULL;
-                    ALTER TABLE organizations DROP COLUMN webhook_key;
-                END IF;
-            END $$;
-            ALTER TABLE org_members ADD COLUMN IF NOT EXISTS failed_login_attempts integer NOT NULL DEFAULT 0;
-            ALTER TABLE org_members ADD COLUMN IF NOT EXISTS locked_until timestamptz NULL;
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_org_members_org_lower_email ON org_members (org_id, lower(email));
-        """);
-    }
-    catch (Exception ex)
-    {
-        var startupLogger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("StartupSchema");
-        startupLogger.LogError(ex, "Startup schema check failed.");
-    }
+    using var migrationScope = app.Services.CreateScope();
+    var db = migrationScope.ServiceProvider.GetRequiredService<SraasDbContext>();
+    await db.Database.MigrateAsync();
+    return;
 }
 
 // ═══════════════════════════════════════════════════
