@@ -51,7 +51,7 @@ public class MembersController : ControllerBase
     {
         var (callerId, orgId, role) = GetCurrentUser();
 
-        if (role != "admin")
+        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
             return Forbid();
 
         var member = await _db.OrgMembers

@@ -27,7 +27,7 @@ public class AuditLogsController : ControllerBase
         [FromQuery] int pageSize = 50)
     {
         var (_, orgId, role) = GetCurrentUser();
-        if (role != "admin")
+        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
             return Forbid();
 
         page = Math.Max(1, page);

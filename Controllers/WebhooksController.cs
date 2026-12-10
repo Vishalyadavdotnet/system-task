@@ -181,7 +181,7 @@ public class WebhooksController : ControllerBase
                     continue;
                 }
 
-                _logger.LogInformation("📩 Processing message for Chat: '{Chat}', Sender: '{Sender}'", chatName, senderName);
+                _logger.LogDebug("📩 Processing message for channel {ChannelName}", chatName);
 
                 // Find channel scoped to app + device — pick the OLDEST one if duplicates exist
                 var channel = await _db.Channels
@@ -277,7 +277,7 @@ public class WebhooksController : ControllerBase
                     };
                     _db.Messages.Add(message);
                     addedCount++;
-                    _logger.LogInformation("💾 Saved: '{Msg}' | Outgoing: {Out} | SenderId: {Id} | ReplyTo: {Reply}", messageContent, msg.IsOutgoing, resolvedSenderId, replyToId);
+                    _logger.LogDebug("💾 Saved message | Outgoing: {Out} | SenderId: {Id}", msg.IsOutgoing, resolvedSenderId);
                 }
                 else
                 {
@@ -313,8 +313,8 @@ public class WebhooksController : ControllerBase
         [FromForm] long timestampMs = 0,
         [FromHeader(Name = "x-api-key")] string? apiKey = null)
     {
-        _logger.LogInformation("📸 [MEDIA WEBHOOK HIT] File: '{File}' ({Len} bytes) | Chat: '{Chat}' | Outgoing: {Out}",
-            file?.FileName, file?.Length ?? 0, chatName, isOutgoing);
+        _logger.LogDebug("📸 [MEDIA WEBHOOK HIT] ({Len} bytes) | Outgoing: {Out}",
+            file?.Length ?? 0, isOutgoing);
 
         var (org, authError) = await ResolveAndAuthorizeOrgAsync(orgSlug, apiKey);
         if (authError != null) return authError;

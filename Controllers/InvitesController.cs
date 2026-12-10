@@ -34,7 +34,7 @@ public class InvitesController : ControllerBase
     public async Task<IActionResult> CreateInvite([FromBody] CreateInviteRequest request)
     {
         var (memberId, orgId, role) = GetCurrentUser();
-        if (role != "admin")
+        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
             return Forbid();
 
         var org = await _db.Organizations.FindAsync(orgId);
@@ -78,7 +78,7 @@ public class InvitesController : ControllerBase
     public async Task<IActionResult> ListInvites()
     {
         var (_, orgId, role) = GetCurrentUser();
-        if (role != "admin")
+        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
             return Forbid();
 
         var org = await _db.Organizations.FindAsync(orgId);
@@ -106,7 +106,7 @@ public class InvitesController : ControllerBase
     public async Task<IActionResult> DeactivateInvite(Guid id)
     {
         var (memberId, orgId, role) = GetCurrentUser();
-        if (role != "admin")
+        if (!string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
             return Forbid();
 
         var invite = await _db.OrgInvites

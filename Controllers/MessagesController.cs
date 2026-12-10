@@ -77,7 +77,7 @@ public class MessagesController : ControllerBase
         if (message == null) return NotFound();
 
         // Only sender or admin can delete
-        if (message.SenderId != memberId && role != "admin")
+        if (message.SenderId != memberId && !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase))
             return Forbid();
 
         message.IsDeleted = true;

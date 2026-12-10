@@ -28,7 +28,7 @@ Run these commands in your terminal from the project root (`d:\system-task`):
 
 ### Set your Supabase connection string
 ```powershell
-dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=aws-1-ap-northeast-1.pooler.supabase.com;Port=5432;Database=postgres;Username=postgres.aqgtqesaisqhcptfygqd;Password=YOUR_ACTUAL_PASSWORD;SSL Mode=Require;Trust Server Certificate=true"
+dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=YOUR_POOLER_HOST.pooler.supabase.com;Port=5432;Database=postgres;Username=postgres.YOUR_PROJECT_REF;Password=YOUR_ACTUAL_PASSWORD;SSL Mode=Require"
 ```
 > Replace `YOUR_ACTUAL_PASSWORD` with your real Supabase project password.
 
@@ -85,7 +85,7 @@ Since there's no self-registration, you'll need to manually insert the first adm
 INSERT INTO organizations (name, slug, seat_limit)
 VALUES ('My Company', 'my-company', 50);
 
--- 2. Insert the first admin member (password: 'Admin@1234' — change after login!)
+-- 2. Insert the first admin member (use a strong unique password >= 12 chars)
 -- NOTE: You must set a proper Argon2id hash. 
 -- Run the app, call POST /api/invites/join with the bootstrap invite below.
 ```
