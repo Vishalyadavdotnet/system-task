@@ -9,6 +9,8 @@ public interface ISupabaseStorageService
     bool IsConfigured { get; }
     Task<(bool Success, string? Error)> UploadAsync(string storageKey, Stream content, string contentType, CancellationToken ct = default);
     Task<string?> CreateSignedUrlAsync(string storageKey, int expiresInSeconds = 900, CancellationToken ct = default);
+    Task<bool> DeleteBatchAsync(IReadOnlyList<string> storageKeys, CancellationToken ct = default);
+    Task<bool> EmptyBucketAsync(CancellationToken ct = default);
 }
 
 public class SupabaseStorageService : ISupabaseStorageService
@@ -118,6 +120,68 @@ public class SupabaseStorageService : ISupabaseStorageService
         {
             _logger.LogWarning(ex, "Supabase signed URL exception for {StorageKey}", storageKey);
             return null;
+        }
+    }
+
+    public async Task<bool> DeleteBatchAsync(IReadOnlyList<string> storageKeys, CancellationToken ct = default)
+    {
+        if (!IsConfigured || storageKeys.Count == 0)
+            return false;
+
+        var url = $"{_baseUrl}/storage/v1/object/{_bucket}";
+        var client = _httpClientFactory.CreateClient("SupabaseStorage");
+        var cleanedKeys = storageKeys
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k.TrimStart('/'))
+            .ToArray();
+        if (cleanedKeys.Length == 0) return true;
+
+        using var request = new HttpRequestMessage(HttpMethod.Delete, url);
+        request.Headers.Add("apikey", _serviceKey);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _serviceKey);
+        request.Content = new StringContent(
+            JsonSerializer.Serialize(new { prefixes = cleanedKeys }),
+            Encoding.UTF8,
+            "application/json");
+
+        try
+        {
+            using var response = await client.SendAsync(request, ct);
+            if (response.IsSuccessStatusCode)
+                return true;
+
+            var body = await response.Content.ReadAsStringAsync(ct);
+            _logger.LogWarning("Supabase batch delete failed ({StatusCode}): {Body}", (int)response.StatusCode, body);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Supabase batch delete exception for {Count} objects", cleanedKeys.Length);
+            return false;
+        }
+    }
+
+    public async Task<bool> EmptyBucketAsync(CancellationToken ct = default)
+    {
+        if (!IsConfigured)
+            return false;
+
+        var url = $"{_baseUrl}/storage/v1/bucket/{_bucket}/empty";
+        var client = _httpClientFactory.CreateClient("SupabaseStorage");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Headers.Add("apikey", _serviceKey);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _serviceKey);
+
+        try
+        {
+            using var response = await client.SendAsync(request, ct);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Supabase empty bucket exception");
+            return false;
         }
     }
 }

@@ -26,6 +26,7 @@ public class WebhooksController : ControllerBase
     private readonly ILogger<WebhooksController> _logger;
     private readonly IConfiguration _config;
     private readonly ISupabaseStorageService _storage;
+    private readonly IStorageRetentionService _retention;
 
     private static readonly HashSet<string> AllowedMediaMimes = new()
     {
@@ -36,12 +37,14 @@ public class WebhooksController : ControllerBase
         SraasDbContext db,
         ILogger<WebhooksController> logger,
         IConfiguration config,
-        ISupabaseStorageService storage)
+        ISupabaseStorageService storage,
+        IStorageRetentionService retention)
     {
         _db = db;
         _logger = logger;
         _config = config;
         _storage = storage;
+        _retention = retention;
     }
 
     public class SyncMessageDto
@@ -397,6 +400,8 @@ public class WebhooksController : ControllerBase
             var ext = Path.GetExtension(safeFileName);
             if (string.IsNullOrWhiteSpace(ext)) ext = mime == "application/pdf" ? ".pdf" : ".jpg";
             var storageKey = $"{org.Id}/whatsapp/{channel.Id}/{Guid.NewGuid()}{ext.ToLowerInvariant()}";
+
+            await _retention.EnsureCapacityAsync(fileSizeKb);
 
             stream.Position = 0;
             var (uploaded, uploadError) = await _storage.UploadAsync(storageKey, stream, mime);

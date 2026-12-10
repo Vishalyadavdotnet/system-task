@@ -16,6 +16,7 @@ public class FilesController : ControllerBase
     private readonly SraasDbContext _db;
     private readonly IAuditService _audit;
     private readonly ISupabaseStorageService _storage;
+    private readonly IStorageRetentionService _retention;
     private readonly ILogger<FilesController> _logger;
 
     // Allowed MIME types — validated server-side via magic bytes
@@ -32,11 +33,13 @@ public class FilesController : ControllerBase
         SraasDbContext db,
         IAuditService audit,
         ISupabaseStorageService storage,
+        IStorageRetentionService retention,
         ILogger<FilesController> logger)
     {
         _db = db;
         _audit = audit;
         _storage = storage;
+        _retention = retention;
         _logger = logger;
     }
 
@@ -60,6 +63,9 @@ public class FilesController : ControllerBase
 
         if (!AllowedMimeTypes.Contains(detectedMime))
             return BadRequest(new { message = $"File type '{detectedMime}' not allowed." });
+
+        var incomingKb = Math.Max(1, (int)(file.Length / 1024));
+        await _retention.EnsureCapacityAsync(incomingKb);
 
         stream.Position = 0;
         var ext = GetExtensionForMime(detectedMime, file.FileName);
@@ -111,6 +117,35 @@ public class FilesController : ControllerBase
             return StatusCode(StatusCodes.Status502BadGateway, new { message = "Could not generate signed URL." });
 
         return Ok(new { url = signedUrl, expiresInMinutes = 15 });
+    }
+
+    /// <summary>
+    /// GET /api/files/storage-stats — Bearer. Live Supabase storage usage & quota thresholds.
+    /// </summary>
+    [HttpGet("storage-stats")]
+    public async Task<IActionResult> GetStorageStats(CancellationToken ct)
+    {
+        var orgId = GetCurrentOrgId();
+        var stats = await _retention.GetStatsAsync(orgId, ct);
+        return Ok(stats);
+    }
+
+    /// <summary>
+    /// POST /api/files/cleanup?mode=old|all — Bearer (Admin only). Prune oldest or empty org media.
+    /// </summary>
+    [HttpPost("cleanup")]
+    public async Task<IActionResult> CleanupStorage([FromQuery] string mode = "old", CancellationToken ct = default)
+    {
+        var (memberId, orgId, role) = GetCurrentUser();
+        if (!string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase))
+            return Forbid();
+
+        var result = await _retention.CleanupOrgAsync(orgId, mode, ct);
+        await _audit.LogAsync(orgId, memberId, "storage.cleanup",
+            "storage", null,
+            new { mode, deletedFiles = result.DeletedFiles, freedKb = result.FreedKb });
+
+        return Ok(result);
     }
 
     /// <summary>
