@@ -18,21 +18,30 @@ public class OrganizationsController : ControllerBase
     private readonly SraasDbContext _db;
     private readonly IAuditService _audit;
     private readonly IPasswordService _passwordService;
+    private readonly IConfiguration _config;
 
-    public OrganizationsController(SraasDbContext db, IAuditService audit, IPasswordService passwordService)
+    public OrganizationsController(SraasDbContext db, IAuditService audit, IPasswordService passwordService, IConfiguration config)
     {
         _db = db;
         _audit = audit;
         _passwordService = passwordService;
+        _config = config;
     }
 
     /// <summary>
-    /// POST /api/orgs/register — Public. Register a new organization and admin account.
+    /// POST /api/orgs/register — Public (can be disabled in production via Security:AllowPublicRegister=false).
     /// </summary>
     [HttpPost("register")]
     [AllowAnonymous]
-    public async Task<IActionResult> RegisterOrg([FromBody] RegisterOrgRequest request)
+    public async Task<IActionResult> RegisterOrg([FromBody] RegisterOrgRequest request, [FromHeader(Name = "x-setup-key")] string? setupKey = null)
     {
+        var allowPublic = _config.GetValue<bool?>("Security:AllowPublicRegister") ?? true;
+        if (!allowPublic)
+        {
+            var expectedSetupKey = _config["Security:SetupKey"];
+            if (string.IsNullOrWhiteSpace(expectedSetupKey) || setupKey != expectedSetupKey)
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Public organization registration is disabled." });
+        }
         // Check if slug is taken
         if (await _db.Organizations.AnyAsync(o => o.Slug == request.OrgSlug))
             return BadRequest(new { message = "Organization slug is already taken." });

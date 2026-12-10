@@ -124,18 +124,13 @@ public class WebhooksController : ControllerBase
 
         _logger.LogInformation("✅ [WEBHOOK ACCEPTED] Received {Count} messages. OrgSlug: {OrgSlug}", request.Messages.Count, request.OrgSlug);
 
-        // Identify Organization
-        var orgSlug = request.OrgSlug ?? "new-startup";
+        // Strict Organization resolution (no fallback to another tenant)
+        var orgSlug = string.IsNullOrWhiteSpace(request.OrgSlug) ? "new-startup" : request.OrgSlug.Trim();
         var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == orgSlug);
-        
         if (org == null)
         {
-            org = await _db.Organizations.FirstOrDefaultAsync();
-        }
-        if (org == null)
-        {
-            _logger.LogError("❌ [WEBHOOK ERROR] No organization found in database!");
-            return BadRequest(new { message = "No organization found in database." });
+            _logger.LogWarning("❌ [WEBHOOK REJECTED] Unknown organization slug: '{OrgSlug}'", orgSlug);
+            return NotFound(new { message = $"Organization '{orgSlug}' not found." });
         }
 
         // Find or create the App + process messages under per-org lock to prevent race-condition duplicates
@@ -350,10 +345,9 @@ public class WebhooksController : ControllerBase
             return BadRequest(new { message = $"Unsupported media type '{mime}'." });
 
         var slug = string.IsNullOrWhiteSpace(orgSlug) ? "new-startup" : orgSlug.Trim();
-        var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == slug)
-                  ?? await _db.Organizations.FirstOrDefaultAsync();
+        var org = await _db.Organizations.FirstOrDefaultAsync(o => o.Slug == slug);
         if (org == null)
-            return BadRequest(new { message = "No organization found." });
+            return NotFound(new { message = $"Organization '{slug}' not found." });
 
         var normalizedChat = string.IsNullOrWhiteSpace(chatName) ? "Unknown" : chatName.Trim();
         var normalizedSender = string.IsNullOrWhiteSpace(senderName)

@@ -60,10 +60,12 @@ builder.Services.Configure<IpRateLimitOptions>(options =>
     options.StackBlockedRequests       = false;
     options.GeneralRules               = new List<RateLimitRule>
     {
-        new() { Endpoint = "POST:/api/auth/login",   Period = "5m",  Limit = 10 },
-        new() { Endpoint = "POST:/api/invites/join", Period = "10m", Limit = 5  },
-        new() { Endpoint = "POST:/api/messages",     Period = "1m",  Limit = 60 },
-        new() { Endpoint = "POST:/api/files/upload", Period = "1m",  Limit = 10 }
+        new() { Endpoint = "POST:/api/auth/login",              Period = "5m",  Limit = 10  },
+        new() { Endpoint = "POST:/api/invites/join",            Period = "10m", Limit = 5   },
+        new() { Endpoint = "POST:/api/messages",                Period = "1m",  Limit = 60  },
+        new() { Endpoint = "POST:/api/files/upload",            Period = "1m",  Limit = 10  },
+        new() { Endpoint = "POST:/api/webhooks/whatsapp/sync",  Period = "1m",  Limit = 120 },
+        new() { Endpoint = "POST:/api/webhooks/whatsapp/media", Period = "1m",  Limit = 60  }
     };
 });
 builder.Services.AddInMemoryRateLimiting();
@@ -148,24 +150,20 @@ using (var scope = app.Services.CreateScope())
 if (app.Environment.IsDevelopment())
 {
     app.UseDeveloperExceptionPage();
+
+    // OpenAPI JSON & Scalar UI only exposed in Development
+    app.MapOpenApi();
+    app.MapScalarApiReference(options =>
+    {
+        options.Title             = "SRAAS API Explorer";
+        options.Theme             = ScalarTheme.DeepSpace;
+        options.DefaultHttpClient = new(ScalarTarget.CSharp, ScalarClient.HttpClient);
+        options.ShowSidebar = true;
+        options.HideModels  = false;
+        options.DarkMode    = true;
+        options.AddPreferredSecuritySchemes("Bearer");
+    });
 }
-
-// OpenAPI JSON always available (needed by Scalar)
-// → /openapi/v1.json
-app.MapOpenApi();
-
-// Scalar API Explorer UI
-// → http://localhost:<port>/scalar/v1
-app.MapScalarApiReference(options =>
-{
-    options.Title             = "SRAAS API Explorer";
-    options.Theme             = ScalarTheme.DeepSpace;
-    options.DefaultHttpClient = new(ScalarTarget.CSharp, ScalarClient.HttpClient);
-    options.ShowSidebar = true;
-    options.HideModels  = false;
-    options.DarkMode    = true;
-    options.AddPreferredSecuritySchemes("Bearer");
-});
 
 app.UseHttpsRedirection();
 app.UseIpRateLimiting();
