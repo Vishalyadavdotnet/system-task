@@ -5,6 +5,7 @@ using SRAAS.Api.Data;
 using SRAAS.Api.DTOs;
 using SRAAS.Api.Entities;
 using SRAAS.Api.Enums;
+using SRAAS.Api.Helpers;
 using SRAAS.Api.Services;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -69,27 +70,43 @@ public class InvitesController : ControllerBase
     }
 
     /// <summary>
-    /// GET /api/invites — Admin only. List all invites for the org.
+    /// GET /api/invites — Admin only. List all invites for the org (paginated).
     /// </summary>
     [HttpGet]
     [Authorize(Policy = "AdminOnly")]
-    public async Task<IActionResult> ListInvites()
+    public async Task<IActionResult> ListInvites(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50,
+        CancellationToken ct = default)
     {
         var (_, orgId, _) = GetCurrentUser();
+        var (normalizedPage, normalizedSize, skip) = PaginationHelper.Normalize(page, pageSize);
 
-        var org = await _db.Organizations.FindAsync(orgId);
+        var org = await _db.Organizations.AsNoTracking().FirstOrDefaultAsync(o => o.Id == orgId, ct);
         if (org == null) return NotFound();
 
-        var invites = await _db.OrgInvites
-            .Where(i => i.OrgId == orgId)
+        var query = _db.OrgInvites
+            .AsNoTracking()
+            .Where(i => i.OrgId == orgId);
+
+        var totalCount = await query.CountAsync(ct);
+        PaginationHelper.ApplyPageHeaders(Response, normalizedPage, normalizedSize, totalCount);
+
+        if (totalCount == 0)
+            return Ok(Array.Empty<InviteResponse>());
+
+        var invites = await query
             .OrderByDescending(i => i.CreatedAt)
+            .ThenByDescending(i => i.Id)
+            .Skip(skip)
+            .Take(normalizedSize)
             .Select(i => new InviteResponse(
                 i.Id, i.InviteCode, i.InviteType.ToString().ToLower(),
                 i.MaxUses, i.UsedCount, i.ExpiresAt,
                 i.IsActive,
                 $"https://app.sraas.com/join/{org.Slug}/{i.InviteCode}",
                 i.CreatedAt))
-            .ToListAsync();
+            .ToListAsync(ct);
 
         return Ok(invites);
     }

@@ -5,6 +5,7 @@ using SRAAS.Api.Data;
 using SRAAS.Api.DTOs;
 using SRAAS.Api.Entities;
 using SRAAS.Api.Enums;
+using SRAAS.Api.Helpers;
 using SRAAS.Api.Services;
 
 namespace SRAAS.Api.Controllers;
@@ -54,34 +55,56 @@ public class ChannelsController : ControllerBase
     }
 
     [HttpGet("{channelId:guid}/messages")]
-    public async Task<IActionResult> GetMessages(Guid channelId, [FromQuery] Guid? before = null, [FromQuery] int limit = 50)
+    public async Task<IActionResult> GetMessages(
+        Guid channelId,
+        [FromQuery] Guid? before = null,
+        [FromQuery] int limit = 50,
+        CancellationToken ct = default)
     {
         var (memberId, orgId, _) = GetCurrentUser();
         limit = Math.Clamp(limit, 1, 100);
 
         var (access, _) = await _channelAccess.GetAuthorizedChannelAsync(
-            channelId, orgId, memberId, User.IsInRole("admin"));
+            channelId, orgId, memberId, User.IsInRole("admin"), ct);
         if (access == ChannelAccessResult.NotFound)
             return NotFound(new { message = "Channel not found." });
         if (access == ChannelAccessResult.Forbidden)
             return Forbid();
 
-        var query = _db.Messages.Where(m => m.ChannelId == channelId && m.OrgId == orgId && !m.IsDeleted);
+        var query = _db.Messages
+            .AsNoTracking()
+            .Where(m => m.ChannelId == channelId && m.OrgId == orgId && !m.IsDeleted);
 
         if (before.HasValue)
         {
             var cursor = await _db.Messages
-                .FirstOrDefaultAsync(m => m.Id == before.Value && m.ChannelId == channelId && m.OrgId == orgId && !m.IsDeleted);
+                .AsNoTracking()
+                .Where(m => m.Id == before.Value && m.ChannelId == channelId && m.OrgId == orgId && !m.IsDeleted)
+                .Select(m => new { m.Id, m.CreatedAt })
+                .FirstOrDefaultAsync(ct);
             if (cursor == null)
                 return BadRequest(new { message = "Invalid pagination cursor for this channel." });
-            query = query.Where(m => m.CreatedAt < cursor.CreatedAt);
+
+            // Deterministic tie-breaker when multiple synced messages share CreatedAt
+            query = query.Where(m =>
+                m.CreatedAt < cursor.CreatedAt ||
+                (m.CreatedAt == cursor.CreatedAt && m.Id.CompareTo(cursor.Id) < 0));
         }
 
-        var messages = await query
-            .OrderByDescending(m => m.CreatedAt).Take(limit)
-            .Include(m => m.Sender).Include(m => m.Attachments)
+        var fetched = await query
+            .OrderByDescending(m => m.CreatedAt)
+            .ThenByDescending(m => m.Id)
+            .Take(limit + 1)
+            .AsSplitQuery()
+            .Include(m => m.Sender)
+            .Include(m => m.Attachments)
             .Include(m => m.Reactions).ThenInclude(r => r.OrgMember)
-            .ToListAsync();
+            .ToListAsync(ct);
+
+        var hasMore = fetched.Count > limit;
+        var messages = hasMore ? fetched.Take(limit).ToList() : fetched;
+        Guid? nextCursor = hasMore && messages.Count > 0 ? messages[^1].Id : null;
+        PaginationHelper.ApplyCursorHeaders(Response, limit, hasMore, nextCursor);
 
         var result = messages.AsEnumerable().Reverse().Select(m => {
             string? senderName = m.Sender?.Name;

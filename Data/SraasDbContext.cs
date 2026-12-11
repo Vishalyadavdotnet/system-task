@@ -185,6 +185,12 @@ public class SraasDbContext : DbContext
             entity.HasIndex(e => e.TokenHash)
                   .HasDatabaseName("idx_refresh_tokens_hash")
                   .HasFilter("is_revoked = false");
+
+            entity.HasIndex(e => e.ExpiresAt)
+                  .HasDatabaseName("idx_refresh_tokens_expires");
+
+            entity.HasIndex(e => new { e.IsRevoked, e.LastUsedAt })
+                  .HasDatabaseName("idx_refresh_tokens_revoked_used");
         });
 
         // ═══════════════════════════════════════════════════
@@ -208,6 +214,9 @@ public class SraasDbContext : DbContext
                   .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(e => new { e.OrgId, e.DeviceKey }).IsUnique();
+            entity.HasIndex(e => new { e.OrgId, e.LastSeenAt, e.Id })
+                  .IsDescending(false, true, true)
+                  .HasDatabaseName("idx_devices_org_last_seen");
         });
 
         // ═══════════════════════════════════════════════════
@@ -250,6 +259,8 @@ public class SraasDbContext : DbContext
 
             entity.HasIndex(e => e.AppId).HasDatabaseName("idx_channels_app");
             entity.HasIndex(e => e.DeviceId).HasDatabaseName("idx_channels_device");
+            entity.HasIndex(e => new { e.OrgId, e.AppId, e.DeviceId }).HasDatabaseName("idx_channels_org_app_device");
+            entity.HasIndex(e => new { e.OrgId, e.DeviceId }).HasDatabaseName("idx_channels_org_device");
         });
 
         // ═══════════════════════════════════════════════════
@@ -277,6 +288,7 @@ public class SraasDbContext : DbContext
                   .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(e => new { e.ChannelId, e.OrgMemberId }).IsUnique();
+            entity.HasIndex(e => new { e.OrgMemberId, e.ChannelId }).HasDatabaseName("idx_channel_members_member_channel");
         });
 
         // ═══════════════════════════════════════════════════
@@ -348,9 +360,13 @@ public class SraasDbContext : DbContext
                   .HasForeignKey(e => e.ReplyToId)
                   .OnDelete(DeleteBehavior.SetNull);
 
-            entity.HasIndex(e => new { e.ChannelId, e.CreatedAt })
-                  .IsDescending(false, true)
-                  .HasDatabaseName("idx_messages_channel_created")
+            entity.HasIndex(e => new { e.ChannelId, e.CreatedAt, e.Id })
+                  .IsDescending(false, true, true)
+                  .HasDatabaseName("idx_messages_channel_created_id")
+                  .HasFilter("is_deleted = false");
+
+            entity.HasIndex(e => new { e.OrgId, e.ChannelId })
+                  .HasDatabaseName("idx_messages_org_channel_active")
                   .HasFilter("is_deleted = false");
 
             entity.HasIndex(e => e.OrgId).HasDatabaseName("idx_messages_org");
@@ -382,6 +398,10 @@ public class SraasDbContext : DbContext
                   .WithMany(o => o.MessageAttachments)
                   .HasForeignKey(e => e.OrgId)
                   .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(e => e.MessageId).HasDatabaseName("idx_attachments_message");
+            entity.HasIndex(e => e.CreatedAt).HasDatabaseName("idx_attachments_created");
+            entity.HasIndex(e => new { e.OrgId, e.CreatedAt }).HasDatabaseName("idx_attachments_org_created");
         });
 
         // ═══════════════════════════════════════════════════

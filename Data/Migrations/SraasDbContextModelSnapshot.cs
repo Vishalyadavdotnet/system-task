@@ -221,7 +221,11 @@ namespace SRAAS.Api.Data.Migrations
                     b.HasIndex("DeviceId")
                         .HasDatabaseName("idx_channels_device");
 
-                    b.HasIndex("OrgId");
+                    b.HasIndex("OrgId", "DeviceId")
+                        .HasDatabaseName("idx_channels_org_device");
+
+                    b.HasIndex("OrgId", "AppId", "DeviceId")
+                        .HasDatabaseName("idx_channels_org_app_device");
 
                     b.ToTable("channels", (string)null);
                 });
@@ -256,10 +260,11 @@ namespace SRAAS.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("OrgMemberId");
-
                     b.HasIndex("ChannelId", "OrgMemberId")
                         .IsUnique();
+
+                    b.HasIndex("OrgMemberId", "ChannelId")
+                        .HasDatabaseName("idx_channel_members_member_channel");
 
                     b.ToTable("channel_members", (string)null);
                 });
@@ -302,6 +307,10 @@ namespace SRAAS.Api.Data.Migrations
 
                     b.HasIndex("OrgId", "DeviceKey")
                         .IsUnique();
+
+                    b.HasIndex("OrgId", "LastSeenAt", "Id")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("idx_devices_org_last_seen");
 
                     b.ToTable("devices", (string)null);
                 });
@@ -381,9 +390,13 @@ namespace SRAAS.Api.Data.Migrations
 
                     b.HasIndex("SenderId");
 
-                    b.HasIndex("ChannelId", "CreatedAt")
-                        .IsDescending(false, true)
-                        .HasDatabaseName("idx_messages_channel_created")
+                    b.HasIndex("OrgId", "ChannelId")
+                        .HasDatabaseName("idx_messages_org_channel_active")
+                        .HasFilter("is_deleted = false");
+
+                    b.HasIndex("ChannelId", "CreatedAt", "Id")
+                        .IsDescending(false, true, true)
+                        .HasDatabaseName("idx_messages_channel_created_id")
                         .HasFilter("is_deleted = false");
 
                     b.ToTable("messages", (string)null);
@@ -432,9 +445,14 @@ namespace SRAAS.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("MessageId");
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("idx_attachments_created");
 
-                    b.HasIndex("OrgId");
+                    b.HasIndex("MessageId")
+                        .HasDatabaseName("idx_attachments_message");
+
+                    b.HasIndex("OrgId", "CreatedAt")
+                        .HasDatabaseName("idx_attachments_org_created");
 
                     b.ToTable("message_attachments", (string)null);
                 });
@@ -737,6 +755,9 @@ namespace SRAAS.Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("idx_refresh_tokens_expires");
+
                     b.HasIndex("MemberId");
 
                     b.HasIndex("OrgId");
@@ -744,6 +765,9 @@ namespace SRAAS.Api.Data.Migrations
                     b.HasIndex("TokenHash")
                         .HasDatabaseName("idx_refresh_tokens_hash")
                         .HasFilter("is_revoked = false");
+
+                    b.HasIndex("IsRevoked", "LastUsedAt")
+                        .HasDatabaseName("idx_refresh_tokens_revoked_used");
 
                     b.ToTable("refresh_tokens", (string)null);
                 });

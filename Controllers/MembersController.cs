@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using SRAAS.Api.Data;
 using SRAAS.Api.DTOs;
 using SRAAS.Api.Enums;
+using SRAAS.Api.Helpers;
 using SRAAS.Api.Services;
 
 namespace SRAAS.Api.Controllers;
@@ -23,22 +24,38 @@ public class MembersController : ControllerBase
     }
 
     /// <summary>
-    /// GET /api/members — Bearer. List all members in the org.
+    /// GET /api/members — Bearer. List all members in the org (paginated).
     /// </summary>
     [HttpGet]
-    public async Task<IActionResult> ListMembers()
+    public async Task<IActionResult> ListMembers(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50,
+        CancellationToken ct = default)
     {
         var orgId = GetCurrentOrgId();
+        var (normalizedPage, normalizedSize, skip) = PaginationHelper.Normalize(page, pageSize);
 
-        var members = await _db.OrgMembers
-            .Where(m => m.OrgId == orgId && m.IsActive)
+        var query = _db.OrgMembers
+            .AsNoTracking()
+            .Where(m => m.OrgId == orgId && m.IsActive);
+
+        var totalCount = await query.CountAsync(ct);
+        PaginationHelper.ApplyPageHeaders(Response, normalizedPage, normalizedSize, totalCount);
+
+        if (totalCount == 0)
+            return Ok(Array.Empty<MemberResponse>());
+
+        var members = await query
             .OrderBy(m => m.Name)
+            .ThenBy(m => m.Id)
+            .Skip(skip)
+            .Take(normalizedSize)
             .Select(m => new MemberResponse(
                 m.Id, m.Name, m.Email,
                 m.Role.ToString().ToLower(),
                 m.Status.ToString().ToLower(),
                 m.IsActive, m.JoinedAt))
-            .ToListAsync();
+            .ToListAsync(ct);
 
         return Ok(members);
     }

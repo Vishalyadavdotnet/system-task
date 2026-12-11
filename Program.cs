@@ -171,7 +171,15 @@ builder.Services.AddCors(options =>
                 builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
                 ?? ["http://localhost:3000", "http://localhost:5173"])
               .AllowAnyHeader()
-              .AllowAnyMethod();
+              .AllowAnyMethod()
+              .WithExposedHeaders(
+                  "X-Page",
+                  "X-Page-Size",
+                  "X-Total-Count",
+                  "X-Total-Pages",
+                  "X-Has-More",
+                  "X-Next-Cursor",
+                  "X-Correlation-Id");
     });
 });
 
