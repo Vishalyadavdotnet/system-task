@@ -27,6 +27,21 @@ public class WhatsAppSyncService : IWhatsAppSyncService
     private static readonly Regex NoiseFragmentRegex = new(
         @"^(\d+\s+unread\s+messages?|\d+\s+pages?|PDF|\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)|\d+\s*(?:sec|secs|min|mins|hr|hrs)|last\s+seen\s+.+|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|yesterday|status|you|•)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CallTimerChatRegex = new(
+        @"^.+\s+-\s+(?:ringing|calling|dialing|reconnecting|incoming\s+call|ongoing\s+(?:voice|video\s+)?call|\d{1,2}:\d{2}(?::\d{2})?)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SummaryCountMsgRegex = new(
+        @"^\d+\s+(?:new\s+)?messages?(?:\s+from\s+\d+\s+chats?)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex NotifCountFullRegex = new(
+        @"\s*\(\d+\s+(?:unread\s+)?messages?\)(?:\s*:.*)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex NotifCountTruncRegex = new(
+        @"\s*\(\d+\s*(?:unread\s+)?(?:msgs?|m(?:e(?:s(?:s(?:a(?:g(?:es?)?)?)?)?)?)?)?\s*(?:\.\.\.|…)+\)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex NotifCountTrailNumRegex = new(@"\s*\(\d+\s*$", RegexOptions.Compiled);
+    private static readonly Regex LeadingSenderPrefixRegex = new(@"^(?:~\s*)?[^:\n]{1,40}:\s+", RegexOptions.Compiled);
+    private static readonly Regex CollapseWhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
     private static readonly HashSet<string> AllowedMediaMimes = new()
     {
         "image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"
@@ -74,7 +89,7 @@ public class WhatsAppSyncService : IWhatsAppSyncService
         {
             var appCache = new Dictionary<string, App>(StringComparer.OrdinalIgnoreCase);
             var deviceId = await ResolveOrUpsertDeviceAsync(org.Id, request.DeviceId, request.DeviceName, ct);
-            var seenInBatch = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenInBatchByChat = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var msg in request.Messages)
             {
@@ -85,20 +100,29 @@ public class WhatsAppSyncService : IWhatsAppSyncService
                     appCache[appName] = app;
                 }
 
-                var chatName = (msg.Chat ?? "Unknown").Trim();
+                var rawChatName = (msg.Chat ?? "Unknown").Trim();
                 var senderName = (msg.Sender ?? "Unknown").Trim();
                 var messageContent = (msg.Message ?? "").Trim();
 
                 if (string.IsNullOrEmpty(messageContent) ||
                     UnreadBannerRegex.IsMatch(messageContent) ||
-                    NoiseFragmentRegex.IsMatch(messageContent))
+                    NoiseFragmentRegex.IsMatch(messageContent) ||
+                    IsLiveCallNoise(rawChatName, messageContent))
                 {
                     continue;
                 }
 
-                var batchKey = $"{appName}||{chatName}||{messageContent}";
-                if (!seenInBatch.Add(batchKey))
+                var chatName = NormalizeChatName(rawChatName);
+
+                var chatBatchKey = $"{appName}||{chatName}";
+                if (!seenInBatchByChat.TryGetValue(chatBatchKey, out var seenMsgs))
+                {
+                    seenMsgs = new List<string>();
+                    seenInBatchByChat[chatBatchKey] = seenMsgs;
+                }
+                if (seenMsgs.Any(prev => MessagesMatchForDedup(prev, messageContent)))
                     continue;
+                seenMsgs.Add(messageContent);
 
                 var channel = await ResolveOrCreateChannelAsync(org.Id, app.Id, deviceId, chatName, ct);
                 var msgTime = DateTimeOffset.FromUnixTimeMilliseconds(msg.Time).UtcDateTime;
@@ -110,13 +134,14 @@ public class WhatsAppSyncService : IWhatsAppSyncService
 
                 var timeMin = msgTime.AddMinutes(-2);
                 var timeMax = msgTime.AddMinutes(2);
-                var exists = await _db.Messages.AnyAsync(m =>
-                    allChannelIds.Contains(m.ChannelId) &&
-                    m.Content == messageContent &&
-                    ((m.CreatedAt >= timeMin && m.CreatedAt <= timeMax) ||
-                     (m.CreatedAt.Hour == msgTime.Hour && m.CreatedAt.Minute == msgTime.Minute)), ct);
+                var recentContents = await _db.Messages
+                    .Where(m => allChannelIds.Contains(m.ChannelId) && m.Content != null &&
+                        ((m.CreatedAt >= timeMin && m.CreatedAt <= timeMax) ||
+                         (m.CreatedAt.Hour == msgTime.Hour && m.CreatedAt.Minute == msgTime.Minute)))
+                    .Select(m => m.Content!)
+                    .ToListAsync(ct);
 
-                if (exists)
+                if (recentContents.Any(existing => MessagesMatchForDedup(existing, messageContent)))
                     continue;
 
                 var resolvedSenderId = await ResolveSenderIdAsync(org.Id, senderName, msg.IsOutgoing, ct);
@@ -187,7 +212,7 @@ public class WhatsAppSyncService : IWhatsAppSyncService
         if (!AllowedMediaMimes.Contains(mime))
             return new WebhookOperationResult(StatusCodes.Status400BadRequest, new { message = $"Unsupported media type '{mime}'." });
 
-        var normalizedChat = string.IsNullOrWhiteSpace(command.ChatName) ? "Unknown" : command.ChatName.Trim();
+        var normalizedChat = NormalizeChatName(string.IsNullOrWhiteSpace(command.ChatName) ? "Unknown" : command.ChatName.Trim());
         var normalizedSender = string.IsNullOrWhiteSpace(command.SenderName)
             ? (command.IsOutgoing ? "You" : normalizedChat)
             : command.SenderName.Trim();
@@ -455,6 +480,87 @@ public class WhatsAppSyncService : IWhatsAppSyncService
             "facebook" or "messenger" or "fb" => "Facebook",
             _ => "WhatsApp",
         };
+    }
+
+    public static string NormalizeChatName(string rawChat)
+    {
+        var trimmed = rawChat.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return "Unknown";
+        var cleaned = NotifCountFullRegex.Replace(trimmed, "").Trim();
+        cleaned = NotifCountTruncRegex.Replace(cleaned, "").Trim();
+        cleaned = NotifCountTrailNumRegex.Replace(cleaned, "").Trim();
+        return string.IsNullOrEmpty(cleaned) ? trimmed : cleaned;
+    }
+
+    public static bool IsLiveCallNoise(string rawChat, string message)
+    {
+        if (!string.IsNullOrWhiteSpace(rawChat) && CallTimerChatRegex.IsMatch(rawChat.Trim()))
+            return true;
+
+        var ml = message.Trim().ToLowerInvariant();
+        if (ml.StartsWith("[call:", StringComparison.Ordinal) &&
+            (ml.Contains("in call") ||
+             ml.Contains("tap to return") ||
+             ml.Contains("ringing") ||
+             ml.Contains("calling") ||
+             ml.Contains("dialing") ||
+             ml.Contains("connecting") ||
+             ml.Contains("reconnecting") ||
+             ml.Contains("ongoing")))
+        {
+            return true;
+        }
+
+        if (ml == "tap to return to call" ||
+            ml.StartsWith("tap to return to call", StringComparison.Ordinal) ||
+            ml == "ongoing voice call" ||
+            ml == "ongoing video call" ||
+            ml == "ringing" ||
+            ml == "calling" ||
+            ml == "calling..." ||
+            ml == "dialing")
+        {
+            return true;
+        }
+
+        return SummaryCountMsgRegex.IsMatch(ml);
+    }
+
+    private static string NormalizeMsgForDedup(string rawMsg, bool stripSenderPrefix)
+    {
+        var s = CollapseWhitespaceRegex.Replace(rawMsg.Trim(), " ");
+        if (stripSenderPrefix)
+        {
+            var stripped = LeadingSenderPrefixRegex.Replace(s, "", 1).Trim();
+            if (!string.IsNullOrEmpty(stripped))
+                s = stripped;
+        }
+        return s;
+    }
+
+    public static bool MessagesMatchForDedup(string a, string b)
+    {
+        var aExact = NormalizeMsgForDedup(a, stripSenderPrefix: false);
+        var bExact = NormalizeMsgForDedup(b, stripSenderPrefix: false);
+        if (string.Equals(aExact, bExact, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var aBody = NormalizeMsgForDedup(a, stripSenderPrefix: true);
+        var bBody = NormalizeMsgForDedup(b, stripSenderPrefix: true);
+        if (string.Equals(aBody, bBody, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var aTrim = aBody.TrimEnd('.', '…').Trim();
+        var bTrim = bBody.TrimEnd('.', '…').Trim();
+        var hasTruncation = !string.Equals(aTrim, aBody, StringComparison.Ordinal) ||
+                            !string.Equals(bTrim, bBody, StringComparison.Ordinal);
+        if (hasTruncation && Math.Min(aTrim.Length, bTrim.Length) >= 12)
+        {
+            return aTrim.StartsWith(bTrim, StringComparison.OrdinalIgnoreCase) ||
+                   bTrim.StartsWith(aTrim, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
     }
 
     internal static string DetectMediaMime(byte[] bytes)
