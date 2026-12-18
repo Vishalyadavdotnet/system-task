@@ -1,17 +1,99 @@
-name: Keep Alive (Render + Supabase)
+name: Keep Alive (Supabase + Render)
 
 on:
   schedule:
-    # Runs roughly every 10-15 minutes to keep Render awake and Supabase active
-    - cron: '*/10 * * * *'
+    # Runs every 6 hours to prevent Supabase Free Tier 7-day inactivity auto-pause
+    # (If hosting API on Render Free Tier later, switch back to '*/12 * * * *' or use cron-job.org)
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 jobs:
   ping:
     runs-on: ubuntu-latest
+    env:
+      DEFAULT_SUPABASE_URL: https://aqgtqesaisqhcptfygqd.supabase.co
+      DEFAULT_RENDER_HEALTH_URL: https://system-task-b6ra.onrender.com/health/db
+
     steps:
-      - name: Ping Render API & DB health endpoint
+      - name: Keep Supabase Database Active (Direct)
+        id: supabase
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_API_KEY: ${{ secrets.SUPABASE_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
         run: |
-          STATUS=$(curl -s -o /tmp/health.json -w "%{http_code}" --max-time 60 "https://system-task-b6ra.onrender.com/health/db" || echo "000")
-          echo "HTTP Status: $STATUS"
+          set -euo pipefail
+          DB_KEPT_ALIVE="false"
+
+          # Method 1 (Preferred): Direct PostgreSQL SELECT 1
+          if [ -n "$SUPABASE_DB_URL" ]; then
+            if ! command -v psql >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client >/dev/null
+            fi
+            if PGCONNECT_TIMEOUT=15 psql "$SUPABASE_DB_URL" -c "SELECT 1;" >/dev/null; then
+              echo "✅ Direct Postgres ping (SELECT 1) succeeded."
+              DB_KEPT_ALIVE="true"
+            else
+              echo "::error::Direct Postgres ping using SUPABASE_DB_URL failed."
+              exit 1
+            fi
+          fi
+
+          # Method 2: Supabase PostgREST lightweight SELECT (forces active DB query)
+          if [ "$DB_KEPT_ALIVE" = "false" ] && [ -n "$SUPABASE_API_KEY" ]; then
+            BASE_URL="${SUPABASE_URL:-$DEFAULT_SUPABASE_URL}"
+            BASE_URL="${BASE_URL%/}"
+            if [[ "$SUPABASE_API_KEY" == sb_* ]]; then
+              STATUS=$(curl -s -o /tmp/sb_rest.json -w "%{http_code}" --max-time 30 \
+                -H "apikey: $SUPABASE_API_KEY" \
+                "$BASE_URL/rest/v1/organizations?select=id&limit=1" || echo "000")
+            else
+              STATUS=$(curl -s -o /tmp/sb_rest.json -w "%{http_code}" --max-time 30 \
+                -H "apikey: $SUPABASE_API_KEY" \
+                -H "Authorization: Bearer $SUPABASE_API_KEY" \
+                "$BASE_URL/rest/v1/organizations?select=id&limit=1" || echo "000")
+            fi
+            echo "Supabase REST HTTP Status: $STATUS"
+            if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 300 ]; then
+              echo "✅ Supabase REST DB query succeeded."
+              DB_KEPT_ALIVE="true"
+            else
+              echo "::error::Supabase REST ping failed with HTTP $STATUS"
+              cat /tmp/sb_rest.json || true
+              exit 1
+            fi
+          fi
+
+          echo "ok=$DB_KEPT_ALIVE" >> "$GITHUB_OUTPUT"
+
+      - name: Ping Render API & DB Health Endpoint (Optional Fallback)
+        id: render
+        env:
+          RENDER_HEALTH_URL: ${{ vars.RENDER_HEALTH_URL }}
+        run: |
+          URL="${RENDER_HEALTH_URL:-$DEFAULT_RENDER_HEALTH_URL}"
+          STATUS=$(curl -s -o /tmp/health.json -w "%{http_code}" --max-time 60 "$URL" || echo "000")
+          echo "Render HTTP Status: $STATUS"
           cat /tmp/health.json || true
+          echo ""
+          if [ "$STATUS" = "200" ] && grep -q '"connected"' /tmp/health.json 2>/dev/null; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Render health endpoint ($URL) returned HTTP $STATUS (Render offline/redeployed?)."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify Database Activity Succeeded
+        run: |
+          if [ "${{ steps.supabase.outputs.ok }}" = "true" ]; then
+            echo "✅ Supabase database activity verified directly."
+            exit 0
+          fi
+
+          if [ "${{ steps.render.outputs.ok }}" = "true" ]; then
+            echo "::notice::Supabase kept alive via Render fallback. Recommend adding SUPABASE_DB_URL or SUPABASE_API_KEY secret in GitHub Settings so Render downtime cannot pause Supabase."
+            exit 0
+          fi
+
+          echo "::error::Supabase database was NOT pinged! Neither direct Supabase secret (SUPABASE_DB_URL / SUPABASE_API_KEY) succeeded nor is Render /health/db healthy."
+          exit 1
